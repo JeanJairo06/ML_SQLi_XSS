@@ -837,3 +837,124 @@ def run_tuning_group(
         )
 
     return tuple(results)
+
+
+@dataclass(frozen=True, slots=True)
+class FinalTrainingConfig:
+    candidate_id: str = "F03"
+    representation_id: str = "R0-D"
+    model_id: str = "M02"
+    regularization_c: float = 1.0
+    treatment: str = "balanced"
+    dataset_role: str = "DS04"
+
+    def __post_init__(self):
+        if (
+            self.candidate_id != "F03"
+            or self.representation_id != "R0-D"
+            or self.model_id != "M02"
+            or type(self.regularization_c) not in (float, int)
+            or self.regularization_c != 1.0
+            or self.treatment != "balanced"
+            or self.dataset_role != "DS04"
+        ):
+            raise ValueError("Unsupported final configuration")
+
+    @property
+    def include_method(self) -> bool:
+        return False
+
+    @property
+    def ngram_range(self) -> tuple[int, int]:
+        return (3, 3)
+
+    @property
+    def experiment_id(self) -> str:
+        return "FI07-F03-R0-D-M02-balanced-C1-FULL"
+
+
+@dataclass(frozen=True, slots=True)
+class FinalTrainingResult:
+    config: FinalTrainingConfig
+    vectorizer: TextVectorizer
+    estimator: BaseEstimator
+    report: dict
+
+
+def validate_final_partition(
+    records: list[DatasetRecord],
+    groups: dict[str, str],
+) -> dict:
+    # El mapa contiene solo grupos con rol train.
+    ids = {record.sample_id for record in records}
+
+    if not records or len(ids) != len(records):
+        raise ValueError("Empty or duplicate final training records")
+
+    if not ids.issubset(groups):
+        raise ValueError("Final training records outside train role")
+
+    return class_support(
+        records, groups, require_all_classes=True
+    )
+
+
+def run_final_training(
+    records: list[DatasetRecord],
+    groups: dict[str, str],
+    *,
+    config: FinalTrainingConfig,
+) -> FinalTrainingResult:
+    if type(config) is not FinalTrainingConfig:
+        raise ValueError("Invalid final configuration")
+
+    config.__post_init__()
+    support = validate_final_partition(records, groups)
+    # No hay particion de evaluacion ni exclusion de folds.
+    requests = [record.request for record in records]
+    targets = [record.target for record in records]
+    vectorizer = TextVectorizer(
+        include_method=False, ngram_range=(3, 3)
+    )
+    estimator = ESTIMATORS[config.model_id](
+        regularization_c=config.regularization_c
+    )
+
+    started = perf_counter()
+    batch = vectorizer.fit_transform(requests)
+    vectorization_seconds = perf_counter() - started
+
+    started = perf_counter()
+    estimator.fit(batch, targets)
+    estimation_seconds = perf_counter() - started
+
+    # Publicar solo estadisticas agregadas, nunca vocabulario o filas.
+    field_features = {
+        field: (
+            len(item.vocabulary_) if item is not None else 0
+        )
+        for field, item in vectorizer.vectorizers.items()
+    }
+    if sum(field_features.values()) != batch.n_features:
+        raise ValueError("Final feature dimension mismatch")
+
+    return FinalTrainingResult(
+        config=config,
+        vectorizer=vectorizer,
+        estimator=estimator,
+        report={
+            "experiment_id": config.experiment_id,
+            "configuration": asdict(config),
+            "fit_ids_sha256": fingerprint_records(records),
+            "fit_support": support,
+            "fit_matrix": matrix_statistics(batch.matrix),
+            "field_features": field_features,
+            "layout_hash": batch.layout_hash,
+            "timings": {
+                "vectorization_seconds": vectorization_seconds,
+                "estimation_seconds": estimation_seconds,
+                "fit_seconds": vectorization_seconds + estimation_seconds,
+            },
+            "evaluation": "NOT_PERFORMED",
+        },
+    )

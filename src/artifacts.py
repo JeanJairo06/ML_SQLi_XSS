@@ -7,6 +7,7 @@ from .representation import TextVectorizer
 from .training import (
     ExperimentConfig,
     TuningConfig,
+    FinalTrainingConfig,
     ESTIMATORS,
 )
 from io import BytesIO
@@ -24,11 +25,12 @@ from importlib.metadata import version
 
 BUNDLE_VERSION = "1.0"
 TUNING_BUNDLE_VERSION = "1.1"
+FINAL_BUNDLE_VERSION = "1.2"
 
 
 @dataclass(frozen=True, slots=True)
 class ModelBundle:
-    config: ExperimentConfig | TuningConfig
+    config: ExperimentConfig | TuningConfig | FinalTrainingConfig
     vectorizer: TextVectorizer
     estimator: BaseEstimator
     bundle_version: str = BUNDLE_VERSION
@@ -42,6 +44,7 @@ class ModelBundle:
         if self.bundle_version not in (
             BUNDLE_VERSION,
             TUNING_BUNDLE_VERSION,
+            FINAL_BUNDLE_VERSION,
         ):
             raise ValueError("Unsupported bundle version")
 
@@ -50,15 +53,17 @@ class ModelBundle:
 
         if not isinstance(
             self.config,
-            (ExperimentConfig, TuningConfig),
+            (ExperimentConfig, TuningConfig, FinalTrainingConfig),
         ):
             raise ValueError("Invalid experiment configuration")
 
         is_tuning = isinstance(self.config, TuningConfig)
 
+        is_final = isinstance(self.config, FinalTrainingConfig)
+
         expected_version = (
-            TUNING_BUNDLE_VERSION
-            if is_tuning
+            FINAL_BUNDLE_VERSION if is_final
+            else TUNING_BUNDLE_VERSION if is_tuning
             else BUNDLE_VERSION
         )
 
@@ -82,14 +87,14 @@ class ModelBundle:
         # Verificar la regularizacion declarada y efectiva.
         expected_c = (
             self.config.regularization_c
-            if is_tuning
+            if is_tuning or is_final
             else 1.0
         )
 
         declared_c = getattr(
             self.estimator,
             "regularization_c",
-            None if is_tuning else 1.0,
+            None if is_tuning or is_final else 1.0,
         )
 
         effective_c = self.estimator.model.get_params().get("C")
@@ -135,6 +140,28 @@ class ModelBundle:
             raise ValueError("Vectorizer not fitted")
 
         self.vectorizer.validate_fitted_state()
+
+        # La configuracion definitiva exige exactamente R0-D.
+        if is_final:
+            self.config.__post_init__()
+            if self.vectorizer.fields != ("path", "query", "body"):
+                raise ValueError("Invalid final field projection")
+            if tuple(self.vectorizer.vectorizers) != self.vectorizer.fields:
+                raise ValueError("Invalid final field layout")
+
+            for field, item in self.vectorizer.vectorizers.items():
+                if item is None:
+                    continue
+                expected = self.vectorizer._create_vectorizer(field)
+                if item.get_params() != expected.get_params():
+                    raise ValueError("Invalid final TF-IDF parameters")
+
+            if (
+                self.estimator.model.get_params()
+                != self.estimator._create_model().get_params()
+            ):
+                raise ValueError("Invalid final estimator parameters")
+
     @property
     def model_id(self) -> str:
         return self.config.model_id
@@ -147,6 +174,7 @@ class ModelBundle:
 
 MANIFEST_VERSION = "1.0"
 TUNING_MANIFEST_VERSION = "1.1"
+FINAL_MANIFEST_VERSION = "1.2"
 
 
 def _serialize_bundle(bundle: ModelBundle) -> bytes:
@@ -186,14 +214,15 @@ def _build_manifest(
 ) -> dict:
 
     is_tuning = isinstance(bundle.config, TuningConfig)
+    is_final = isinstance(bundle.config, FinalTrainingConfig)
     configuration = asdict(bundle.config)
     if is_tuning:
         configuration["treatment"] = bundle.config.treatment
 
     return {
         "manifest_version": (
-            TUNING_MANIFEST_VERSION
-            if is_tuning
+            FINAL_MANIFEST_VERSION if is_final
+            else TUNING_MANIFEST_VERSION if is_tuning
             else MANIFEST_VERSION
         ),
         "bundle_version": bundle.bundle_version,
@@ -269,6 +298,7 @@ def verify_bundle_bytes(
     if manifest.get("manifest_version") not in (
         MANIFEST_VERSION,
         TUNING_MANIFEST_VERSION,
+        FINAL_MANIFEST_VERSION,
     ):
         raise ValueError("Unsupported manifest version")
 
@@ -313,12 +343,13 @@ def validate_manifest(manifest: dict) -> None:
     if manifest_version not in (
         MANIFEST_VERSION,
         TUNING_MANIFEST_VERSION,
+        FINAL_MANIFEST_VERSION,
     ):
         raise ValueError("Unsupported manifest version")
 
     expected_bundle_version = (
-        TUNING_BUNDLE_VERSION
-        if manifest_version == TUNING_MANIFEST_VERSION
+        FINAL_BUNDLE_VERSION if manifest_version == FINAL_MANIFEST_VERSION
+        else TUNING_BUNDLE_VERSION if manifest_version == TUNING_MANIFEST_VERSION
         else BUNDLE_VERSION
     )
 
@@ -341,9 +372,15 @@ def validate_manifest(manifest: dict) -> None:
     }
 
     is_tuning = manifest_version == TUNING_MANIFEST_VERSION
+    is_final = manifest_version == FINAL_MANIFEST_VERSION
 
     if is_tuning:
         expected_fields.add("regularization_c")
+    if is_final:
+        expected_fields = {
+            "candidate_id", "representation_id", "model_id",
+            "regularization_c", "treatment", "dataset_role",
+        }
 
     if set(configuration) != expected_fields:
         raise ValueError("Invalid configuration fields")
@@ -356,7 +393,10 @@ def validate_manifest(manifest: dict) -> None:
         if not isinstance(configuration[field], str):
             raise ValueError("Invalid configuration value")
 
-    if is_tuning:
+    if is_final:
+        config = FinalTrainingConfig(**configuration)
+
+    elif is_tuning:
 
         if configuration["treatment"] != "balanced":
             raise ValueError("Invalid tuning treatment")
