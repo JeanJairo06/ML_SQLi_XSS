@@ -4,7 +4,11 @@ from dataclasses import dataclass
 from .contracts import HTTP_CONTRACT_VERSION, CLASS_ORDER
 from .estimator import BaseEstimator
 from .representation import TextVectorizer
-from .training import ExperimentConfig, ESTIMATORS
+from .training import (
+    ExperimentConfig,
+    TuningConfig,
+    ESTIMATORS,
+)
 from io import BytesIO
 from pathlib import Path
 
@@ -19,11 +23,12 @@ from dataclasses import asdict
 from importlib.metadata import version
 
 BUNDLE_VERSION = "1.0"
+TUNING_BUNDLE_VERSION = "1.1"
 
 
 @dataclass(frozen=True, slots=True)
 class ModelBundle:
-    config: ExperimentConfig
+    config: ExperimentConfig | TuningConfig
     vectorizer: TextVectorizer
     estimator: BaseEstimator
     bundle_version: str = BUNDLE_VERSION
@@ -34,14 +39,31 @@ class ModelBundle:
 
     def validate(self) -> None:
 
-        if self.bundle_version != BUNDLE_VERSION:
+        if self.bundle_version not in (
+            BUNDLE_VERSION,
+            TUNING_BUNDLE_VERSION,
+        ):
             raise ValueError("Unsupported bundle version")
 
         if self.contract_version != HTTP_CONTRACT_VERSION:
             raise ValueError("Unsupported HTTP contract")
 
-        if not isinstance(self.config, ExperimentConfig):
+        if not isinstance(
+            self.config,
+            (ExperimentConfig, TuningConfig),
+        ):
             raise ValueError("Invalid experiment configuration")
+
+        is_tuning = isinstance(self.config, TuningConfig)
+
+        expected_version = (
+            TUNING_BUNDLE_VERSION
+            if is_tuning
+            else BUNDLE_VERSION
+        )
+
+        if self.bundle_version != expected_version:
+            raise ValueError("Bundle configuration version mismatch")
 
         if not isinstance(self.vectorizer, TextVectorizer):
             raise ValueError("Invalid vectorizer")
@@ -56,6 +78,30 @@ class ModelBundle:
 
         if self.estimator.model is None:
             raise ValueError("Estimator not fitted")
+
+        # Verificar la regularizacion declarada y efectiva.
+        expected_c = (
+            self.config.regularization_c
+            if is_tuning
+            else 1.0
+        )
+
+        declared_c = getattr(
+            self.estimator,
+            "regularization_c",
+            None if is_tuning else 1.0,
+        )
+
+        effective_c = self.estimator.model.get_params().get("C")
+
+        for value in (declared_c, effective_c):
+            if (
+                type(value) not in (int, float)
+                or value != expected_c
+            ):
+                raise ValueError(
+                    "Estimator regularization mismatch"
+                )
 
         if self.vectorizer.include_method != self.config.include_method:
             raise ValueError("Representation variant mismatch")
@@ -100,6 +146,7 @@ class ModelBundle:
 
 
 MANIFEST_VERSION = "1.0"
+TUNING_MANIFEST_VERSION = "1.1"
 
 
 def _serialize_bundle(bundle: ModelBundle) -> bytes:
@@ -138,12 +185,21 @@ def _build_manifest(
     content: bytes,
 ) -> dict:
 
+    is_tuning = isinstance(bundle.config, TuningConfig)
+    configuration = asdict(bundle.config)
+    if is_tuning:
+        configuration["treatment"] = bundle.config.treatment
+
     return {
-        "manifest_version": MANIFEST_VERSION,
+        "manifest_version": (
+            TUNING_MANIFEST_VERSION
+            if is_tuning
+            else MANIFEST_VERSION
+        ),
         "bundle_version": bundle.bundle_version,
         "contract_version": bundle.contract_version,
         "experiment_id": bundle.experiment_id,
-        "configuration": asdict(bundle.config),
+        "configuration": configuration,
         "representation": {
             "id": bundle.estimator.representation_id,
             "layout_hash": bundle.vectorizer.layout_hash,
@@ -210,7 +266,10 @@ def verify_bundle_bytes(
     if not isinstance(manifest, dict):
         raise ValueError("Invalid manifest")
 
-    if manifest.get("manifest_version") != MANIFEST_VERSION:
+    if manifest.get("manifest_version") not in (
+        MANIFEST_VERSION,
+        TUNING_MANIFEST_VERSION,
+    ):
         raise ValueError("Unsupported manifest version")
 
     artifact = manifest.get("artifact")
@@ -244,13 +303,26 @@ def verify_bundle_bytes(
 
 
 def validate_manifest(manifest: dict) -> None:
+
     if not isinstance(manifest, dict):
         raise ValueError("Invalid manifest")
 
-    if manifest.get("manifest_version") != MANIFEST_VERSION:
+    manifest_version = manifest.get("manifest_version")
+    bundle_version = manifest.get("bundle_version")
+
+    if manifest_version not in (
+        MANIFEST_VERSION,
+        TUNING_MANIFEST_VERSION,
+    ):
         raise ValueError("Unsupported manifest version")
 
-    if manifest.get("bundle_version") != BUNDLE_VERSION:
+    expected_bundle_version = (
+        TUNING_BUNDLE_VERSION
+        if manifest_version == TUNING_MANIFEST_VERSION
+        else BUNDLE_VERSION
+    )
+
+    if bundle_version != expected_bundle_version:
         raise ValueError("Unsupported bundle version")
 
     if manifest.get("contract_version") != HTTP_CONTRACT_VERSION:
@@ -261,19 +333,43 @@ def validate_manifest(manifest: dict) -> None:
     if not isinstance(configuration, dict):
         raise ValueError("Invalid experiment configuration")
 
-    if set(configuration) != {
+    expected_fields = {
         "model_id",
         "representation_id",
         "treatment",
         "holdout",
-    }:
+    }
+
+    is_tuning = manifest_version == TUNING_MANIFEST_VERSION
+
+    if is_tuning:
+        expected_fields.add("regularization_c")
+
+    if set(configuration) != expected_fields:
         raise ValueError("Invalid configuration fields")
 
-    for field in ("model_id", "representation_id", "treatment"):
+    for field in (
+        "model_id",
+        "representation_id",
+        "treatment",
+    ):
         if not isinstance(configuration[field], str):
             raise ValueError("Invalid configuration value")
 
-    config = ExperimentConfig(**configuration)
+    if is_tuning:
+
+        if configuration["treatment"] != "balanced":
+            raise ValueError("Invalid tuning treatment")
+
+        config = TuningConfig(
+            representation_id=configuration["representation_id"],
+            model_id=configuration["model_id"],
+            regularization_c=configuration["regularization_c"],
+            holdout=configuration["holdout"],
+        )
+
+    else:
+        config = ExperimentConfig(**configuration)
 
     if manifest.get("experiment_id") != config.experiment_id:
         raise ValueError("Experiment ID mismatch")
