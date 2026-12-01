@@ -41,6 +41,13 @@ ESTIMATORS = {
     "M02": LinearSVMEstimator,
 }
 
+CONTEXT_REPRESENTATIONS = {
+    "R3-A-P3": ("path", (3, 3)),
+    "R3-A-P35": ("path", (3, 5)),
+    "R3-A-M3": ("method", (3, 3)),
+    "R3-A-M35": ("method", (3, 5)),
+}
+
 
 @dataclass(frozen=True, slots=True)
 class ExperimentConfig:
@@ -106,6 +113,7 @@ class DevelopmentConfig:
             "R0-C35",
             *MANUAL_REPRESENTATIONS,
             *HYBRID_REPRESENTATIONS,
+            *CONTEXT_REPRESENTATIONS,
         ):
             raise ValueError("Unsupported representation")
 
@@ -128,6 +136,22 @@ class DevelopmentConfig:
         return self.representation_id in HYBRID_REPRESENTATIONS
 
     @property
+    def is_context(self) -> bool:
+        return (
+            self.representation_id
+            in CONTEXT_REPRESENTATIONS
+        )
+
+    @property
+    def context_field(self) -> str | None:
+        if self.is_context:
+            return CONTEXT_REPRESENTATIONS[
+                self.representation_id
+            ][0]
+
+        return None
+
+    @property
     def include_method(self) -> bool:
         return self.representation_id in ("R0-A", "R0-B")
 
@@ -141,6 +165,11 @@ class DevelopmentConfig:
 
     @property
     def ngram_range(self) -> tuple[int, int]:
+        if self.is_context:
+            return CONTEXT_REPRESENTATIONS[
+                self.representation_id
+            ][1]
+
         if self.representation_id in ("R0-B", "R0-C35"):
             return (3, 5)
 
@@ -186,6 +215,15 @@ def hybrid_configs() -> tuple[DevelopmentConfig, ...]:
     return tuple(
         DevelopmentConfig(representation, treatment, fold)
         for representation in HYBRID_REPRESENTATIONS
+        for treatment in ("original", "balanced")
+        for fold in range(5)
+    )
+
+
+def context_configs() -> tuple[DevelopmentConfig, ...]:
+    return tuple(
+        DevelopmentConfig(representation, treatment, fold)
+        for representation in CONTEXT_REPRESENTATIONS
         for treatment in ("original", "balanced")
         for fold in range(5)
     )
@@ -306,6 +344,11 @@ def run_experiment(
             content_only=(
                 isinstance(config, DevelopmentConfig)
                 and config.content_only
+            ),
+            context_field=(
+                config.context_field
+                if isinstance(config, DevelopmentConfig)
+                else None
             ),
         )
 
@@ -428,6 +471,13 @@ def build_report(result: TrainingResult) -> dict:
             configuration["ngram_range"] = list(
                 result.config.ngram_range
             )
+
+            if result.config.is_context:
+                configuration["fields"] = list(
+                    result.vectorizer.fields
+                )
+
+                configuration["diagnostic_only"] = True
 
     return {
         "report_version": "1.0",

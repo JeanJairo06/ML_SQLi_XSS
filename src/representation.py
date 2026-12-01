@@ -75,15 +75,26 @@ class TextVectorizer:
         include_method=False,
         ngram_range=(3, 3),
         content_only=False,
+        context_field=None,
     ):
         if ngram_range not in ((3, 3), (3, 5)):
             raise ValueError("Unsupported n-gram range")
 
-        if include_method and content_only:
+        if context_field not in (None, "method", "path"):
+            raise ValueError("Unsupported context field")
+
+        if context_field is not None:
+            if include_method or content_only:
+                raise ValueError("Incompatible field selection")
+
+            self.fields = (context_field,)
+
+        elif include_method and content_only:
             raise ValueError("Incompatible field selection")
 
-        if content_only:
+        elif content_only:
             self.fields = CONTENT_TEXT_FIELDS
+
         else:
             self.fields = (
                 FULL_TEXT_FIELDS
@@ -91,7 +102,7 @@ class TextVectorizer:
                 else TEXT_FIELDS
             )
 
-        self.include_method = include_method
+        self.include_method = "method" in self.fields
         self.ngram_range = ngram_range
         self.vectorizers = None
         self.layout_hash = None

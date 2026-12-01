@@ -27,6 +27,7 @@ from src.training import (
     save_report,
     manual_configs,
     hybrid_configs,
+    context_configs,
 )
 from src.training import content_configs
 
@@ -35,6 +36,7 @@ from src.manual_representation import (
     manual_columns,
 )
 from src.hybrid_representation import HybridVectorizer
+from src.representation import TextVectorizer
 
 class TestTraining(unittest.TestCase):
 
@@ -818,3 +820,43 @@ class TestTraining(unittest.TestCase):
             + configuration["manual_features"],
             result.vectorizer.n_features,
         )
+
+    def test_context_configurations(self):
+        configs = context_configs()
+
+        self.assertEqual(len(configs), 40)
+
+        self.assertEqual(
+            len({c.experiment_id for c in configs}),
+            40,
+        )
+
+        for config in configs:
+            self.assertTrue(config.is_context)
+            self.assertFalse(config.include_method)
+            self.assertFalse(config.content_only)
+            self.assertEqual(config.model_id, "M01")
+
+    def test_context_field_selection(self):
+        for config in context_configs():
+            vectorizer = TextVectorizer(
+                context_field=config.context_field,
+                ngram_range=config.ngram_range,
+            )
+
+            self.assertEqual(
+                vectorizer.fields,
+                (config.context_field,),
+            )
+
+    def test_invalid_context_selection(self):
+        cases = (
+            {"context_field": "unknown"},
+            {"context_field": "path", "content_only": True},
+            {"context_field": "method", "include_method": True},
+        )
+
+        for arguments in cases:
+            with self.subTest(arguments=arguments):
+                with self.assertRaises(ValueError):
+                    TextVectorizer(**arguments)
