@@ -10,6 +10,7 @@ import unittest
 from src.contracts import AttackClass, CaptureState
 from src.dataset import adapt_row
 from dataclasses import replace
+from src.dataset import class_support
 
 from src.dataset import (
     development_fold,
@@ -285,6 +286,54 @@ class TestDatasetAdapter(unittest.TestCase):
                     expected_sha256="0" * 64,
                     expected_rows=1,
                 )
+
+    def test_class_support(self):
+        records, groups = self.development_fixture()
+
+        records[1] = replace(
+            records[1], target=AttackClass.SQLI
+        )
+        records[3] = replace(
+            records[3], target=AttackClass.XSS
+        )
+
+        support = class_support(
+            records, groups, require_all_classes=True
+        )
+
+        self.assertEqual(
+            support["benign"], {"samples": 2, "groups": 1}
+        )
+        self.assertEqual(
+            support["sqli"], {"samples": 1, "groups": 1}
+        )
+        self.assertEqual(
+            support["xss"], {"samples": 1, "groups": 1}
+        )
+
+    def test_missing_training_class(self):
+        records, groups = self.development_fixture()
+
+        with self.assertRaisesRegex(ValueError, "Missing training class"):
+            class_support(
+                records, groups, require_all_classes=True
+            )
+
+    def test_missing_evaluation_class(self):
+        records, groups = self.development_fixture()
+
+        support = class_support(records, groups)
+
+        self.assertEqual(
+            support["xss"], {"samples": 0, "groups": 0}
+        )
+
+    def test_support_missing_group(self):
+        records, groups = self.development_fixture()
+        del groups[records[0].sample_id]
+
+        with self.assertRaises(ValueError):
+            class_support(records, groups)
 
 
 if __name__ == "__main__":
