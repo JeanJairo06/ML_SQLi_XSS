@@ -5,6 +5,10 @@ from dataclasses import replace
 from src.contracts import CaptureState, FieldObservation, HttpRequest
 from src.validation import validate_http
 from src.validation import validate_http, parse_http_envelope
+import json
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
 
 class TestHttpValidation(unittest.TestCase):
 
@@ -146,6 +150,82 @@ class TestHttpValidation(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             self.parse(self.envelope())
+
+
+    @classmethod
+    def setUpClass(cls):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "configs"
+            / "http.schema.json"
+        )
+
+        schema = json.loads(path.read_text(encoding="utf-8"))
+
+        Draft202012Validator.check_schema(schema)
+        cls.schema_validator = Draft202012Validator(schema)
+
+    def assert_equivalent(self, payload):
+        schema_valid = self.schema_validator.is_valid(payload)
+
+        try:
+            self.parse(payload)
+            python_valid = True
+        except ValueError:
+            python_valid = False
+
+        self.assertEqual(schema_valid, python_valid)
+
+    def test_schema_valid_envelope(self):
+        self.assertTrue(
+            self.schema_validator.is_valid(self.envelope())
+        )
+        self.assert_equivalent(self.envelope())
+
+    def test_schema_capture_equivalence(self):
+        states = (*CaptureState, "unknown")
+        values = (None, "", "text", 123, True)
+
+        for name in ("method", "path", "query", "body"):
+            for state in states:
+                for raw in values:
+                    with self.subTest(field=name, state=state, raw=raw):
+                        payload = self.envelope()
+
+                        payload["predictors"][name] = {
+                            "state": str(state),
+                            "raw": raw,
+                        }
+
+                        self.assert_equivalent(payload)
+
+    def test_schema_structure_equivalence(self):
+        payload = self.envelope()
+
+        cases = (
+            None,
+            [],
+            {},
+            payload | {"target": "benign"},
+            payload | {"contract_version": "unknown"},
+            payload | {"predictors": []},
+            payload | {"predictors": {}},
+        )
+
+        for case in cases:
+            with self.subTest(case=case):
+                self.assert_equivalent(case)
+
+    def test_runtime_limits_outside_schema(self):
+        payload = self.envelope()
+        self.limits["path"] = 2
+
+        self.assertTrue(
+            self.schema_validator.is_valid(payload)
+        )
+
+        with self.assertRaises(ValueError):
+            self.parse(payload)
 
 
 
