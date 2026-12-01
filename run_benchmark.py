@@ -424,6 +424,8 @@ def build_conditions(entries, mode):
                 continue
 
             conditions.extend([
+                (artifact_id, "warm", 1, 1, "json_validation"),
+                (artifact_id, "warm", 1, 1, "json_pipeline"),
                 (artifact_id, "warm", 1, 1, "pipeline"),
                 (artifact_id, "cold", 1, 1, "startup"),
             ])
@@ -435,6 +437,13 @@ def build_conditions(entries, mode):
             BATCH_SIZES,
             STAGES,
         ):
+
+            if stage == "json_validation":
+                if (
+                    entry["candidate_id"] != "F01"
+                    or threads != 1
+                ):
+                    continue
 
             conditions.append(
                 (
@@ -548,7 +557,7 @@ def main():
     )
 
     expected_count = (
-        2 if arguments.mode == "smoke" else 390
+        4 if arguments.mode == "smoke" else 530
     )
 
     require(

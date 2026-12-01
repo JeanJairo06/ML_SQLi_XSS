@@ -54,8 +54,8 @@ class TestBenchmarkRunner(unittest.TestCase):
             self.entries, "official"
         )
 
-        self.assertEqual(len(conditions), 390)
-        self.assertEqual(len(set(conditions)), 390)
+        self.assertEqual(len(conditions), 530)
+        self.assertEqual(len(set(conditions)), 530)
 
         warm = [
             item for item in conditions
@@ -67,7 +67,7 @@ class TestBenchmarkRunner(unittest.TestCase):
             if item[1] == "cold"
         ]
 
-        self.assertEqual(len(warm), 360)
+        self.assertEqual(len(warm), 500)
         self.assertEqual(len(cold), 30)
 
         self.assertEqual(
@@ -75,14 +75,39 @@ class TestBenchmarkRunner(unittest.TestCase):
             build_conditions(self.entries, "official"),
         )
 
-        for artifact in self.entries:
+        f01_selected = [
+            item for item in conditions
+            if item[0] == "F01-B0"
+        ]
 
-            selected = [
-                item for item in conditions
-                if item[0] == artifact["artifact_id"]
-            ]
+        f02_selected = [
+            item for item in conditions
+            if item[0] == "F02-B0"
+        ]
 
-            self.assertEqual(len(selected), 26)
+        f03_selected = [
+            item for item in conditions
+            if item[0] == "F03-B0"
+        ]
+
+        self.assertEqual(len(f01_selected), 38)
+        self.assertEqual(len(f02_selected), 34)
+        self.assertEqual(len(f03_selected), 34)
+
+        validation = [
+            item for item in conditions
+            if item[4] == "json_validation"
+        ]
+
+        self.assertEqual(len(validation), 20)
+
+        self.assertTrue(
+            all(
+                item[0].startswith("F01-")
+                and item[2] == 1
+                for item in validation
+            )
+        )
 
     def test_smoke_condition_coverage(self):
 
@@ -90,11 +115,15 @@ class TestBenchmarkRunner(unittest.TestCase):
             self.entries, "smoke"
         )
 
+        self.assertEqual(len(conditions), 4)
+
         self.assertEqual(
             set(conditions),
             {
                 ("F01-B0", "warm", 1, 1, "pipeline"),
                 ("F01-B0", "cold", 1, 1, "startup"),
+                ("F01-B0", "warm", 1, 1, "json_validation"),
+                ("F01-B0", "warm", 1, 1, "json_pipeline"),
             },
         )
 

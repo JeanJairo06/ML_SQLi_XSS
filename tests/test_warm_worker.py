@@ -17,6 +17,8 @@ from src.contracts import (
 from run_warm_worker import (
     load_workload,
     execute_worker,
+    encode_request,
+    parse_messages,
 )
 
 
@@ -288,6 +290,142 @@ class TestWarmWorker(unittest.TestCase):
                 self.assertNotIn(
                     "filepath",
                     result["threadpools"][0],
+                )
+
+    @patch("run_warm_worker.WORKLOAD_SIZE", 2)
+    def test_json_roundtrip(self):
+
+        requests = load_workload(
+            self.content,
+            expected_sha256=self.workload_hash,
+        )
+
+        messages = tuple(
+            encode_request(request)
+            for request in requests
+        )
+
+        restored = parse_messages(messages)
+
+        self.assertEqual(restored, requests)
+
+        self.assertTrue(
+            all(
+                isinstance(message, bytes)
+                for message in messages
+            )
+        )
+
+    def test_json_rejects_invalid_message(self):
+
+        self.envelope["contract_version"] = "invalid"
+
+        message = json.dumps(
+            self.envelope
+        ).encode("utf-8")
+
+        with self.assertRaises(ValueError):
+            parse_messages((message,))
+
+    @patch("run_warm_worker.WORKLOAD_SIZE", 2)
+    @patch("run_warm_worker.WARMUP", 1)
+    @patch("run_warm_worker.REPETITIONS", 2)
+    def test_json_stages(self):
+
+        requests = load_workload(
+            self.content,
+            expected_sha256=self.workload_hash,
+        )
+
+        for stage in (
+            "json_validation",
+            "json_pipeline",
+        ):
+
+            with self.subTest(stage=stage):
+
+                matrix = object()
+
+                vectorizer = Mock()
+                vectorizer.transform.return_value = matrix
+
+                estimator = Mock()
+
+                bundle = SimpleNamespace(
+                    experiment_id="synthetic",
+                    vectorizer=vectorizer,
+                    estimator=estimator,
+                )
+
+                with (
+                    patch(
+                        "run_warm_worker.load_bundle",
+                        return_value=bundle,
+                    ),
+                    patch(
+                        "run_warm_worker.threadpool_limits"
+                    ),
+                    patch(
+                        "run_warm_worker.threadpool_info",
+                        return_value=[
+                            {"num_threads": 1}
+                        ],
+                    ),
+                    patch(
+                        "run_warm_worker.memory_statistics",
+                        return_value={
+                            "peak_rss_mib": 100.0
+                        },
+                    ),
+                    patch(
+                        "run_warm_worker.parse_messages",
+                        wraps=parse_messages,
+                    ) as parser,
+                    patch(
+                        "src.benchmark.perf_counter_ns",
+                        side_effect=(
+                            0, 1000, 2000, 3000
+                        ),
+                    ),
+                ):
+
+                    result = execute_worker(
+                        self.directory,
+                        requests,
+                        manifest_sha256=self.manifest_hash,
+                        workload_sha256=self.workload_hash,
+                        threads=1,
+                        batch_size=1,
+                        stage=stage,
+                    )
+
+                self.assertEqual(
+                    parser.call_count, 3
+                )
+
+                expected = (
+                    3 if stage == "json_pipeline"
+                    else 0
+                )
+
+                self.assertEqual(
+                    vectorizer.transform.call_count,
+                    expected,
+                )
+
+                self.assertEqual(
+                    estimator.predict.call_count,
+                    expected,
+                )
+
+                self.assertEqual(
+                    result["stage"],
+                    stage,
+                )
+
+                self.assertEqual(
+                    result["measurements"]["repetitions"],
+                    2,
                 )
 
     def test_invalid_conditions(self):

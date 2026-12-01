@@ -17,6 +17,7 @@ from run_pilot import (
 )
 
 from src.artifacts import load_bundle
+from src.contracts import HTTP_CONTRACT_VERSION
 
 from src.benchmark import (
     BATCH_SIZES,
@@ -38,6 +39,8 @@ STAGES = (
     "vectorization",
     "prediction",
     "pipeline",
+    "json_validation",
+    "json_pipeline",
 )
 
 # Margen para la representacion JSON de las solicitudes.
@@ -87,6 +90,46 @@ def load_workload(
         requests.append(request)
 
     return tuple(requests)
+
+
+def encode_request(request) -> bytes:
+
+    envelope = {
+        "contract_version": HTTP_CONTRACT_VERSION,
+        "predictors": {
+            name: {
+                "state": getattr(request, name).state.value,
+                "raw": getattr(request, name).raw,
+            }
+            for name in (
+                "method",
+                "path",
+                "query",
+                "body",
+            )
+        },
+    }
+
+    return json.dumps(
+        envelope,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+
+
+def parse_messages(messages):
+
+    return tuple(
+        parse_http_json(
+            message,
+            max_message_bytes=MAX_MESSAGE_BYTES,
+            field_limits=FIELD_LIMITS,
+            max_request_bytes=MAX_REQUEST_BYTES,
+        )
+        for message in messages
+    )
 
 
 def execute_worker(
@@ -153,6 +196,28 @@ def execute_worker(
 
             return bundle.estimator.predict(matrix)
 
+        def prepare_messages(batch_indices):
+
+            return tuple(
+                encoded_requests[index]
+                for index in batch_indices
+            )
+
+        def predict_json_pipeline(messages):
+
+            parsed = parse_messages(messages)
+
+            return predict_pipeline(parsed)
+
+        encoded_requests = ()
+
+        if stage in ("json_validation", "json_pipeline"):
+
+            encoded_requests = tuple(
+                encode_request(request)
+                for request in requests
+            )
+
         if stage == "vectorization":
 
             prepare = prepare_requests
@@ -163,10 +228,20 @@ def execute_worker(
             prepare = prepare_matrix
             operation = bundle.estimator.predict
 
-        else:
+        elif stage == "pipeline":
 
             prepare = prepare_requests
             operation = predict_pipeline
+
+        elif stage == "json_validation":
+
+            prepare = prepare_messages
+            operation = parse_messages
+
+        else:
+
+            prepare = prepare_messages
+            operation = predict_json_pipeline
 
         memory_before = memory_statistics()
 
