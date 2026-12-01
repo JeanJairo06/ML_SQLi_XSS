@@ -61,10 +61,17 @@ def measure_batches(
     batches,
     *,
     warmup: int = WARMUP,
+    prepare=None,
 ) -> dict:
 
     if not callable(operation):
         raise ValueError("Invalid benchmark operation")
+
+    if prepare is not None and not callable(prepare):
+        raise ValueError("Invalid preparation operation")
+
+    if prepare is None:
+        prepare = lambda batch: batch
 
     batches = tuple(batches)
 
@@ -84,15 +91,20 @@ def measure_batches(
 
     # Calentamiento excluido de las mediciones.
     for batch in batches[:warmup]:
-        operation(batch)
+        prepared = prepare(batch)
+        operation(prepared)
+        del prepared
 
     durations_ns = []
 
     for batch in batches[warmup:]:
 
+        # Preparacion excluida del intervalo medido.
+        prepared = prepare(batch)
+
         start = perf_counter_ns()
 
-        result = operation(batch)
+        result = operation(prepared)
 
         elapsed = perf_counter_ns() - start
 
@@ -101,7 +113,7 @@ def measure_batches(
 
         durations_ns.append(elapsed)
 
-        del result
+        del result, prepared
 
     durations_ms = np.asarray(
         durations_ns,
