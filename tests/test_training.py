@@ -26,6 +26,7 @@ from src.training import (
     build_report,
     save_report,
     manual_configs,
+    hybrid_configs,
 )
 from src.training import content_configs
 
@@ -33,6 +34,7 @@ from src.manual_representation import (
     ManualVectorizer,
     manual_columns,
 )
+from src.hybrid_representation import HybridVectorizer
 
 class TestTraining(unittest.TestCase):
 
@@ -712,4 +714,107 @@ class TestTraining(unittest.TestCase):
 
         self.assertNotIn(
             "ngram_range", configuration
+        )
+
+    def test_hybrid_configurations(self):
+        configs = hybrid_configs()
+
+        self.assertEqual(len(configs), 20)
+
+        self.assertEqual(
+            len({c.experiment_id for c in configs}),
+            20,
+        )
+
+        self.assertEqual(
+            {c.representation_id for c in configs},
+            {"R2-A", "R2-B"},
+        )
+
+        self.assertTrue(
+            all(c.is_hybrid for c in configs)
+        )
+
+        self.assertTrue(
+            all(c.model_id == "M01" for c in configs)
+        )
+
+    def test_hybrid_training_integration(self):
+        with patch(
+            "src.manual_representation.project_manual",
+            side_effect=self.synthetic_manual_projection,
+        ):
+            for representation in ("R2-A", "R2-B"):
+                for treatment in ("original", "balanced"):
+                    with self.subTest(
+                        representation=representation,
+                        treatment=treatment,
+                    ):
+                        result = self.run_config(
+                            DevelopmentConfig(
+                                representation,
+                                treatment,
+                                0,
+                            )
+                        )
+
+                        vectorizer = result.vectorizer
+
+                        self.assertIsInstance(
+                            vectorizer,
+                            HybridVectorizer,
+                        )
+
+                        self.assertEqual(
+                            result.metrics["total"], 6
+                        )
+
+                        self.assertEqual(
+                            result.estimator.representation_id,
+                            "HYB-v1",
+                        )
+
+                        self.assertEqual(
+                            vectorizer.n_features,
+                            vectorizer.text_vectorizer.n_features
+                            + vectorizer.manual_vectorizer.n_features,
+                        )
+
+    def test_hybrid_report(self):
+        with patch(
+            "src.manual_representation.project_manual",
+            side_effect=self.synthetic_manual_projection,
+        ):
+            result = self.run_config(
+                DevelopmentConfig(
+                    "R2-B", "original", 0
+                )
+            )
+
+        configuration = build_report(result)["configuration"]
+
+        self.assertEqual(
+            configuration["text_representation"],
+            "R0-A",
+        )
+
+        self.assertEqual(
+            configuration["manual_representation"],
+            "R1-C",
+        )
+
+        self.assertEqual(
+            configuration["block_weights"],
+            [1.0, 1.0],
+        )
+
+        self.assertEqual(
+            configuration["normalization"],
+            "l2_per_block",
+        )
+
+        self.assertEqual(
+            configuration["text_features"]
+            + configuration["manual_features"],
+            result.vectorizer.n_features,
         )

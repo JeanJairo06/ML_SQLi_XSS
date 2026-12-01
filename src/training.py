@@ -30,6 +30,10 @@ from .manual_representation import (
     MANUAL_REPRESENTATIONS,
     ManualVectorizer,
 )
+from .hybrid_representation import (
+    HYBRID_REPRESENTATIONS,
+    HybridVectorizer,
+)
 
 
 ESTIMATORS = {
@@ -101,6 +105,7 @@ class DevelopmentConfig:
             "R0-C3",
             "R0-C35",
             *MANUAL_REPRESENTATIONS,
+            *HYBRID_REPRESENTATIONS,
         ):
             raise ValueError("Unsupported representation")
 
@@ -117,6 +122,10 @@ class DevelopmentConfig:
     @property
     def is_manual(self) -> bool:
         return self.representation_id in MANUAL_REPRESENTATIONS
+
+    @property
+    def is_hybrid(self) -> bool:
+        return self.representation_id in HYBRID_REPRESENTATIONS
 
     @property
     def include_method(self) -> bool:
@@ -172,10 +181,19 @@ def manual_configs() -> tuple[DevelopmentConfig, ...]:
         for fold in range(5)
     )
 
+
+def hybrid_configs() -> tuple[DevelopmentConfig, ...]:
+    return tuple(
+        DevelopmentConfig(representation, treatment, fold)
+        for representation in HYBRID_REPRESENTATIONS
+        for treatment in ("original", "balanced")
+        for fold in range(5)
+    )
+
 @dataclass(frozen=True, slots=True)
 class TrainingResult:
     config: ExperimentConfig | DevelopmentConfig
-    vectorizer: TextVectorizer | ManualVectorizer
+    vectorizer: TextVectorizer | ManualVectorizer | HybridVectorizer
     estimator: BaseEstimator
     fit_support: dict
     evaluation_support: dict
@@ -273,7 +291,11 @@ def run_experiment(
 
     timings["preparation_seconds"] = perf_counter() - stage
 
-    if isinstance(config, DevelopmentConfig) and config.is_manual:
+    if isinstance(config, DevelopmentConfig) and config.is_hybrid:
+        vectorizer = HybridVectorizer(
+            representation_id=config.representation_id
+        )
+    elif isinstance(config, DevelopmentConfig) and config.is_manual:
         vectorizer = ManualVectorizer(
             representation_id=config.representation_id
         )
@@ -360,7 +382,38 @@ def build_report(result: TrainingResult) -> dict:
     if isinstance(result.config, DevelopmentConfig):
         configuration["model_id"] = result.config.model_id
 
-        if result.config.is_manual:
+        if result.config.is_hybrid:
+            vectorizer = result.vectorizer
+
+            configuration["extractor_version"] = "0.3"
+            configuration["ngram_range"] = [3, 3]
+            configuration["text_representation"] = "R0-A"
+
+            configuration["manual_representation"] = (
+                HYBRID_REPRESENTATIONS[
+                    result.config.representation_id
+                ]
+            )
+
+            configuration["block_weights"] = [1.0, 1.0]
+            configuration["normalization"] = "l2_per_block"
+
+            configuration["text_features"] = (
+                vectorizer.text_vectorizer.n_features
+            )
+
+            configuration["manual_features"] = (
+                vectorizer.manual_vectorizer.n_features
+            )
+
+            configuration["selected_columns"] = [
+                list(column)
+                for column in (
+                    vectorizer.manual_vectorizer.selected_columns
+                )
+            ]
+
+        elif result.config.is_manual:
             configuration["extractor_version"] = "0.3"
 
             configuration["nominal_features"] = len(
