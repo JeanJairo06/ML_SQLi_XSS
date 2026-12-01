@@ -21,6 +21,13 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from src.artifacts import save_bundle
+import hashlib
+import json
+
+from src.artifacts import (
+    save_bundle_with_manifest,
+    verify_bundle_bytes,
+)
 
 
 class TestModelBundle(unittest.TestCase):
@@ -253,3 +260,148 @@ class TestModelBundle(unittest.TestCase):
                     save_bundle(self.bundle, path)
 
             self.assertFalse(path.exists())
+
+
+    def test_manifest_generation(self):
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+
+            manifest = save_bundle_with_manifest(
+                self.bundle, directory
+            )
+
+            content = (
+                directory / "model.joblib"
+            ).read_bytes()
+
+            stored = json.loads(
+                (directory / "manifest.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+
+            self.assertEqual(stored, manifest)
+
+            self.assertEqual(
+                manifest["artifact"]["sha256"],
+                hashlib.sha256(content).hexdigest(),
+            )
+
+            self.assertEqual(
+                manifest["artifact"]["bytes"],
+                len(content),
+            )
+
+            self.assertEqual(
+                manifest["experiment_id"],
+                self.bundle.experiment_id,
+            )
+
+            verify_bundle_bytes(content, manifest)
+
+    def test_modified_artifact_rejected(self):
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+
+            manifest = save_bundle_with_manifest(
+                self.bundle, directory
+            )
+
+            content = (
+                directory / "model.joblib"
+            ).read_bytes()
+
+            modified = (
+                bytes([content[0] ^ 1]) + content[1:]
+            )
+
+            with self.assertRaisesRegex(
+                ValueError, "integrity mismatch"
+            ):
+                verify_bundle_bytes(modified, manifest)
+
+    def test_truncated_artifact_rejected(self):
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+
+            manifest = save_bundle_with_manifest(
+                self.bundle, directory
+            )
+
+            content = (
+                directory / "model.joblib"
+            ).read_bytes()
+
+            with self.assertRaisesRegex(
+                ValueError, "size mismatch"
+            ):
+                verify_bundle_bytes(
+                    content[:-1], manifest
+                )
+
+    def test_invalid_manifest_rejected(self):
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+
+            manifest = save_bundle_with_manifest(
+                self.bundle, directory
+            )
+
+            content = (
+                directory / "model.joblib"
+            ).read_bytes()
+
+            manifest["artifact"]["sha256"] = "invalid"
+
+            with self.assertRaises(ValueError):
+                verify_bundle_bytes(content, manifest)
+
+    def test_manifest_overwrite_rejected(self):
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+
+            save_bundle_with_manifest(
+                self.bundle, directory
+            )
+
+            model_path = directory / "model.joblib"
+            manifest_path = directory / "manifest.json"
+
+            original_model = model_path.read_bytes()
+            original_manifest = manifest_path.read_bytes()
+
+            with self.assertRaises(FileExistsError):
+                save_bundle_with_manifest(
+                    self.bundle, directory
+                )
+
+            self.assertEqual(
+                model_path.read_bytes(),
+                original_model,
+            )
+
+            self.assertEqual(
+                manifest_path.read_bytes(),
+                original_manifest,
+            )
+
+    def test_manifest_conflict_cleanup(self):
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+
+            manifest_path = directory / "manifest.json"
+            manifest_path.write_bytes(b"existing")
+
+            with self.assertRaises(FileExistsError):
+                save_bundle_with_manifest(
+                    self.bundle, directory
+                )
+
+            self.assertFalse(
+                (directory / "model.joblib").exists()
+            )
+
+            self.assertEqual(
+                manifest_path.read_bytes(),
+                b"existing",
+            )

@@ -9,6 +9,13 @@ from io import BytesIO
 from pathlib import Path
 
 import joblib
+import hashlib
+import json
+import platform
+import re
+
+from dataclasses import asdict
+from importlib.metadata import version
 
 BUNDLE_VERSION = "1.0"
 
@@ -90,27 +97,145 @@ class ModelBundle:
         return self.config.experiment_id
 
 
-def save_bundle(bundle: ModelBundle, path: Path) -> None:
 
+MANIFEST_VERSION = "1.0"
+
+
+def _serialize_bundle(bundle: ModelBundle) -> bytes:
     if not isinstance(bundle, ModelBundle):
         raise ValueError("Invalid model bundle")
 
     bundle.validate()
 
-    # Serializamos antes de crear el archivo definitivo.
     with BytesIO() as buffer:
         joblib.dump(bundle, buffer, compress=3)
+        return buffer.getvalue()
 
-        # Impedimos sobrescribir artefactos existentes.
-        created = False
 
-        try:
-            with path.open("xb") as file:
-                created = True
-                file.write(buffer.getbuffer())
+def _write_new_file(path: Path, content: bytes) -> None:
+    created = False
 
-        except OSError:
-            if created:
-                path.unlink(missing_ok=True)
+    try:
+        with path.open("xb") as file:
+            created = True
+            file.write(content)
 
-            raise
+    except OSError:
+        if created:
+            path.unlink(missing_ok=True)
+
+        raise
+
+
+def save_bundle(bundle: ModelBundle, path: Path) -> None:
+    content = _serialize_bundle(bundle)
+    _write_new_file(path, content)
+
+
+def _build_manifest(
+    bundle: ModelBundle,
+    content: bytes,
+) -> dict:
+
+    return {
+        "manifest_version": MANIFEST_VERSION,
+        "bundle_version": bundle.bundle_version,
+        "contract_version": bundle.contract_version,
+        "experiment_id": bundle.experiment_id,
+        "configuration": asdict(bundle.config),
+        "representation": {
+            "id": bundle.estimator.representation_id,
+            "layout_hash": bundle.vectorizer.layout_hash,
+            "n_features": bundle.vectorizer.n_features,
+        },
+        "classes": [
+            label.value for label in CLASS_ORDER
+        ],
+        "environment": {
+            "python": platform.python_version(),
+            "numpy": version("numpy"),
+            "scipy": version("scipy"),
+            "scikit_learn": version("scikit-learn"),
+            "joblib": version("joblib"),
+        },
+        "artifact": {
+            "filename": "model.joblib",
+            "bytes": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+        },
+    }
+
+
+def save_bundle_with_manifest(
+    bundle: ModelBundle,
+    directory: Path,
+) -> dict:
+
+    content = _serialize_bundle(bundle)
+    manifest = _build_manifest(bundle, content)
+
+    manifest_content = (
+        json.dumps(
+            manifest,
+            ensure_ascii=False,
+            indent=2,
+            allow_nan=False,
+        ) + "\n"
+    ).encode("utf-8")
+
+    model_path = directory / "model.joblib"
+    manifest_path = directory / "manifest.json"
+
+    _write_new_file(model_path, content)
+
+    try:
+        _write_new_file(manifest_path, manifest_content)
+
+    except OSError:
+        model_path.unlink(missing_ok=True)
+        raise
+
+    return manifest
+
+
+def verify_bundle_bytes(
+    content: bytes,
+    manifest: dict,
+) -> None:
+
+    if not isinstance(content, bytes):
+        raise ValueError("Invalid artifact content")
+
+    if not isinstance(manifest, dict):
+        raise ValueError("Invalid manifest")
+
+    if manifest.get("manifest_version") != MANIFEST_VERSION:
+        raise ValueError("Unsupported manifest version")
+
+    artifact = manifest.get("artifact")
+
+    if not isinstance(artifact, dict):
+        raise ValueError("Invalid artifact metadata")
+
+    if artifact.get("filename") != "model.joblib":
+        raise ValueError("Invalid artifact filename")
+
+    expected_size = artifact.get("bytes")
+    expected_hash = artifact.get("sha256")
+
+    if type(expected_size) is not int or expected_size <= 0:
+        raise ValueError("Invalid artifact size")
+
+    if not isinstance(expected_hash, str):
+        raise ValueError("Invalid artifact hash")
+
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+        raise ValueError("Invalid artifact hash")
+
+    if len(content) != expected_size:
+        raise ValueError("Artifact size mismatch")
+
+    actual_hash = hashlib.sha256(content).hexdigest()
+
+    if actual_hash != expected_hash:
+        raise ValueError("Artifact integrity mismatch")
