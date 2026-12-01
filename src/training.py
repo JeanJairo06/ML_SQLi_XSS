@@ -34,6 +34,7 @@ from .hybrid_representation import (
     HYBRID_REPRESENTATIONS,
     HybridVectorizer,
 )
+from .structural_representation import StructuralVectorizer
 
 
 ESTIMATORS = {
@@ -114,6 +115,7 @@ class DevelopmentConfig:
             *MANUAL_REPRESENTATIONS,
             *HYBRID_REPRESENTATIONS,
             *CONTEXT_REPRESENTATIONS,
+            "R3-B",
         ):
             raise ValueError("Unsupported representation")
 
@@ -150,6 +152,10 @@ class DevelopmentConfig:
             ][0]
 
         return None
+
+    @property
+    def is_structural(self) -> bool:
+        return self.representation_id == "R3-B"
 
     @property
     def include_method(self) -> bool:
@@ -228,10 +234,23 @@ def context_configs() -> tuple[DevelopmentConfig, ...]:
         for fold in range(5)
     )
 
+
+def structural_configs() -> tuple[DevelopmentConfig, ...]:
+    return tuple(
+        DevelopmentConfig("R3-B", treatment, fold)
+        for treatment in ("original", "balanced")
+        for fold in range(5)
+    )
+
 @dataclass(frozen=True, slots=True)
 class TrainingResult:
     config: ExperimentConfig | DevelopmentConfig
-    vectorizer: TextVectorizer | ManualVectorizer | HybridVectorizer
+    vectorizer: (
+        TextVectorizer
+        | ManualVectorizer
+        | HybridVectorizer
+        | StructuralVectorizer
+    )
     estimator: BaseEstimator
     fit_support: dict
     evaluation_support: dict
@@ -329,14 +348,19 @@ def run_experiment(
 
     timings["preparation_seconds"] = perf_counter() - stage
 
-    if isinstance(config, DevelopmentConfig) and config.is_hybrid:
+    if isinstance(config, DevelopmentConfig) and config.is_structural:
+        vectorizer = StructuralVectorizer()
+
+    elif isinstance(config, DevelopmentConfig) and config.is_hybrid:
         vectorizer = HybridVectorizer(
             representation_id=config.representation_id
         )
+
     elif isinstance(config, DevelopmentConfig) and config.is_manual:
         vectorizer = ManualVectorizer(
             representation_id=config.representation_id
         )
+
     else:
         vectorizer = TextVectorizer(
             include_method=config.include_method,
@@ -425,7 +449,21 @@ def build_report(result: TrainingResult) -> dict:
     if isinstance(result.config, DevelopmentConfig):
         configuration["model_id"] = result.config.model_id
 
-        if result.config.is_hybrid:
+        if result.config.is_structural:
+            vectorizer = result.vectorizer
+
+            configuration["diagnostic_only"] = True
+            configuration["selected_columns"] = list(
+                vectorizer.selected_columns
+            )
+            configuration["method_encoding"] = "one_hot"
+            configuration["method_categories_count"] = len(
+                vectorizer.encoder.categories_[0]
+            )
+            configuration["length_unit"] = "unicode_codepoints"
+            configuration["path_depth"] = "nonempty_segments"
+
+        elif result.config.is_hybrid:
             vectorizer = result.vectorizer
 
             configuration["extractor_version"] = "0.3"

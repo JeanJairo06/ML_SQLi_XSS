@@ -9,7 +9,7 @@ from statistics import mean, stdev
 import numpy as np
 import argparse
 
-from src.training import content_configs, manual_configs, hybrid_configs, context_configs
+from src.training import content_configs, manual_configs, hybrid_configs, context_configs, structural_configs
 
 from run_pilot import (
     ROOT,
@@ -47,7 +47,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--scope",
-        choices=("text", "content", "manual", "hybrid", "context"),
+        choices=(
+            "text",
+            "content",
+            "manual",
+            "hybrid",
+            "context",
+            "structural",
+        ),
         default="text",
     )
     args = parser.parse_args()
@@ -57,6 +64,7 @@ def main():
         "manual": manual_configs,
         "hybrid": hybrid_configs,
         "context": context_configs,
+        "structural": structural_configs,
     }
     configs = factories[args.scope]()
     representations = tuple(dict.fromkeys(
@@ -132,6 +140,7 @@ def main():
         "manual": "FI04_R1",
         "hybrid": "FI04_R2",
         "context": "FI04_R3A",
+        "structural": "FI04_R3B",
     }[args.scope]
 
     run_id = datetime.now(timezone.utc).strftime(

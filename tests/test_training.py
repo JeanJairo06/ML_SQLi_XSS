@@ -28,6 +28,7 @@ from src.training import (
     manual_configs,
     hybrid_configs,
     context_configs,
+    structural_configs,
 )
 from src.training import content_configs
 
@@ -37,6 +38,7 @@ from src.manual_representation import (
 )
 from src.hybrid_representation import HybridVectorizer
 from src.representation import TextVectorizer
+from src.structural_representation import StructuralVectorizer
 
 class TestTraining(unittest.TestCase):
 
@@ -860,3 +862,82 @@ class TestTraining(unittest.TestCase):
             with self.subTest(arguments=arguments):
                 with self.assertRaises(ValueError):
                     TextVectorizer(**arguments)
+
+    def test_structural_configurations(self):
+        configs = structural_configs()
+
+        self.assertEqual(len(configs), 10)
+
+        self.assertEqual(
+            len({c.experiment_id for c in configs}),
+            10,
+        )
+
+        self.assertTrue(
+            all(c.is_structural for c in configs)
+        )
+
+        self.assertTrue(
+            all(c.model_id == "M01" for c in configs)
+        )
+
+        self.assertEqual(
+            {c.holdout for c in configs},
+            set(range(5)),
+        )
+
+    def test_structural_training_integration(self):
+        for treatment in ("original", "balanced"):
+            with self.subTest(treatment=treatment):
+                result = self.run_config(
+                    DevelopmentConfig(
+                        "R3-B", treatment, 0
+                    )
+                )
+
+                self.assertIsInstance(
+                    result.vectorizer,
+                    StructuralVectorizer,
+                )
+
+                self.assertEqual(
+                    result.metrics["total"], 6
+                )
+
+                self.assertEqual(
+                    result.estimator.representation_id,
+                    "STR-v1",
+                )
+
+                self.assertEqual(
+                    result.vectorizer.n_features,
+                    len(result.vectorizer.selected_columns)
+                    + len(result.vectorizer.encoder.categories_[0]),
+                )
+
+    def test_structural_report(self):
+        result = self.run_config(
+            DevelopmentConfig(
+                "R3-B", "original", 0
+            )
+        )
+
+        configuration = build_report(result)["configuration"]
+
+        self.assertTrue(
+            configuration["diagnostic_only"]
+        )
+
+        self.assertEqual(
+            configuration["method_encoding"],
+            "one_hot",
+        )
+
+        self.assertEqual(
+            configuration["length_unit"],
+            "unicode_codepoints",
+        )
+
+        self.assertNotIn(
+            "ngram_range", configuration
+        )
