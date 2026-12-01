@@ -30,6 +30,9 @@ from src.artifacts import (
 )
 
 from src.artifacts import load_bundle
+import numpy as np
+
+from src.inference import infer_http_json
 
 class TestModelBundle(unittest.TestCase):
 
@@ -580,3 +583,169 @@ class TestModelBundle(unittest.TestCase):
                     directory,
                     expected_manifest_sha256=digest,
                 )
+
+
+    def roundtrip_bundle(self, bundle):
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+
+            save_bundle_with_manifest(bundle, directory)
+
+            digest = hashlib.sha256(
+                (directory / "manifest.json").read_bytes()
+            ).hexdigest()
+
+            return load_bundle(
+                directory,
+                expected_manifest_sha256=digest,
+            )
+
+    def test_representation_roundtrip(self):
+        for include_method in (True, False):
+            with self.subTest(method=include_method):
+                vectorizer = TextVectorizer(
+                    include_method=include_method
+                )
+
+                training = vectorizer.fit_transform(
+                    self.requests
+                )
+
+                estimator = LinearSVMEstimator()
+                estimator.fit(training, self.targets)
+
+                bundle = ModelBundle(
+                    config=ExperimentConfig(
+                        "M02",
+                        "R0-A" if include_method else "R0-D",
+                        "original",
+                    ),
+                    vectorizer=vectorizer,
+                    estimator=estimator,
+                )
+
+                restored = self.roundtrip_bundle(bundle)
+
+                original = bundle.vectorizer.transform(
+                    self.requests
+                )
+
+                recovered = restored.vectorizer.transform(
+                    self.requests
+                )
+
+                self.assertEqual(
+                    original.layout_hash,
+                    recovered.layout_hash,
+                )
+
+                np.testing.assert_array_equal(
+                    original.matrix.toarray(),
+                    recovered.matrix.toarray(),
+                )
+
+    def test_prediction_roundtrip(self):
+        for model_id, estimator_class in (
+            ("M01", LogisticRegressionEstimator),
+            ("M02", LinearSVMEstimator),
+        ):
+            with self.subTest(model=model_id):
+                estimator = estimator_class()
+                estimator.fit(self.training, self.targets)
+
+                bundle = ModelBundle(
+                    config=ExperimentConfig(
+                        model_id, "R0-D", "original"
+                    ),
+                    vectorizer=self.vectorizer,
+                    estimator=estimator,
+                )
+
+                restored = self.roundtrip_bundle(bundle)
+
+                original = bundle.estimator.predict_with_scores(
+                    bundle.vectorizer.transform(self.requests)
+                )
+
+                recovered = restored.estimator.predict_with_scores(
+                    restored.vectorizer.transform(self.requests)
+                )
+
+                self.assertEqual(
+                    original.predictions,
+                    recovered.predictions,
+                )
+
+                self.assertEqual(
+                    original.score_kind,
+                    recovered.score_kind,
+                )
+
+                self.assertEqual(
+                    original.classes,
+                    recovered.classes,
+                )
+
+                np.testing.assert_allclose(
+                    original.scores,
+                    recovered.scores,
+                    rtol=0,
+                    atol=1e-12,
+                )
+
+    def test_inference_roundtrip(self):
+        restored = self.roundtrip_bundle(self.bundle)
+
+        payload = {
+            "contract_version": HTTP_CONTRACT_VERSION,
+            "predictors": {
+                "method": {
+                    "state": "present",
+                    "raw": "GET",
+                },
+                "path": {
+                    "state": "present",
+                    "raw": "/alpha",
+                },
+                "query": {
+                    "state": "empty",
+                    "raw": "",
+                },
+                "body": {
+                    "state": "absent",
+                    "raw": None,
+                },
+            },
+        }
+
+        content = json.dumps(payload).encode("utf-8")
+
+        def infer(bundle):
+            return infer_http_json(
+                content,
+                vectorizer=bundle.vectorizer,
+                estimator=bundle.estimator,
+                field_limits={
+                    field: 100
+                    for field in (
+                        "method", "path", "query", "body"
+                    )
+                },
+                max_request_bytes=400,
+                max_message_bytes=4096,
+            )
+
+        original = infer(self.bundle)
+        recovered = infer(restored)
+
+        self.assertEqual(
+            original.predictions,
+            recovered.predictions,
+        )
+
+        np.testing.assert_allclose(
+            original.scores,
+            recovered.scores,
+            rtol=0,
+            atol=1e-12,
+        )
