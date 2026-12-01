@@ -5,6 +5,9 @@ from tempfile import TemporaryDirectory
 
 from src.training import build_report, save_report
 import unittest
+import hashlib
+from dataclasses import replace
+from unittest.mock import patch
 
 from src.contracts import (
     AttackClass,
@@ -298,3 +301,154 @@ class TestTraining(unittest.TestCase):
 
             with self.assertRaises(FileExistsError):
                 save_report(result, path)
+
+
+    def test_exact_pilot_partitions(self):
+        evaluation = [
+            record
+            for index, record in enumerate(self.original)
+            if index % 12 >= 10
+        ]
+
+        balanced_ids = {
+            record.sample_id for record in self.balanced
+        }
+
+        def digest(records):
+            content = json.dumps(
+                [record.sample_id for record in records],
+                separators=(",", ":"),
+            )
+            return hashlib.sha256(
+                content.encode("utf-8")
+            ).hexdigest()
+
+        for config in pilot_configs():
+            with self.subTest(config=config.experiment_id):
+                fit = [
+                    record
+                    for index, record in enumerate(self.original)
+                    if index % 12 < 10
+                    and (
+                        not config.use_balanced
+                        or record.sample_id in balanced_ids
+                    )
+                ]
+
+                result = self.run_config(config)
+
+                self.assertEqual(
+                    result.fit_ids_sha256,
+                    digest(fit),
+                )
+
+                self.assertEqual(
+                    result.evaluation_ids_sha256,
+                    digest(evaluation),
+                )
+
+    def test_evaluation_excluded_from_vocabulary(self):
+        records = {}
+
+        for record in self.original:
+            if development_fold(
+                self.groups[record.sample_id]
+            ) == 0:
+                request = replace(
+                    record.request,
+                    query=FieldObservation(
+                        CaptureState.PRESENT,
+                        "evaluation-only",
+                    ),
+                )
+
+                record = replace(record, request=request)
+
+            records[record.sample_id] = record
+
+        self.original = [
+            records[r.sample_id] for r in self.original
+        ]
+
+        self.balanced = [
+            records[r.sample_id] for r in self.balanced
+        ]
+
+        for treatment in ("original", "balanced"):
+            with self.subTest(treatment=treatment):
+                result = self.run_config(
+                    ExperimentConfig(
+                        "M02", "R0-D", treatment
+                    )
+                )
+
+                self.assertIsNone(
+                    result.vectorizer.vectorizers["query"]
+                )
+
+    def test_missing_fit_class_rejected(self):
+        self.balanced = [
+            record for record in self.balanced
+            if record.target != AttackClass.XSS
+        ]
+
+        with patch(
+            "src.training.TextVectorizer.fit_transform"
+        ) as vectorizer_fit:
+
+            with self.assertRaises(ValueError):
+                self.run_config(
+                    ExperimentConfig(
+                        "M02", "R0-D", "balanced"
+                    )
+                )
+
+            vectorizer_fit.assert_not_called()
+
+    def test_missing_evaluation_class_metrics(self):
+        removed = {
+            record.sample_id
+            for record in self.original
+            if record.target == AttackClass.XSS
+            and development_fold(
+                self.groups[record.sample_id]
+            ) == 0
+        }
+
+        self.assertTrue(removed)
+
+        self.original = [
+            record for record in self.original
+            if record.sample_id not in removed
+        ]
+
+        self.balanced = [
+            record for record in self.balanced
+            if record.sample_id not in removed
+        ]
+
+        for sample_id in removed:
+            del self.groups[sample_id]
+
+        result = self.run_config(
+            ExperimentConfig("M02", "R0-D", "original")
+        )
+
+        self.assertIsNone(result.metrics["macro_f1"])
+        self.assertIsNone(
+            result.metrics["balanced_accuracy"]
+        )
+        self.assertEqual(result.metrics["total"], 4)
+
+    def test_training_preserves_inputs(self):
+        original = self.original.copy()
+        balanced = self.balanced.copy()
+        groups = self.groups.copy()
+
+        self.run_config(
+            ExperimentConfig("M02", "R0-D", "balanced")
+        )
+
+        self.assertEqual(self.original, original)
+        self.assertEqual(self.balanced, balanced)
+        self.assertEqual(self.groups, groups)
