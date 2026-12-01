@@ -5,7 +5,10 @@ from .contracts import HTTP_CONTRACT_VERSION, CLASS_ORDER
 from .estimator import BaseEstimator
 from .representation import TextVectorizer
 from .training import ExperimentConfig, ESTIMATORS
+from io import BytesIO
+from pathlib import Path
 
+import joblib
 
 BUNDLE_VERSION = "1.0"
 
@@ -85,3 +88,29 @@ class ModelBundle:
     @property
     def experiment_id(self) -> str:
         return self.config.experiment_id
+
+
+def save_bundle(bundle: ModelBundle, path: Path) -> None:
+
+    if not isinstance(bundle, ModelBundle):
+        raise ValueError("Invalid model bundle")
+
+    bundle.validate()
+
+    # Serializamos antes de crear el archivo definitivo.
+    with BytesIO() as buffer:
+        joblib.dump(bundle, buffer, compress=3)
+
+        # Impedimos sobrescribir artefactos existentes.
+        created = False
+
+        try:
+            with path.open("xb") as file:
+                created = True
+                file.write(buffer.getbuffer())
+
+        except OSError:
+            if created:
+                path.unlink(missing_ok=True)
+
+            raise

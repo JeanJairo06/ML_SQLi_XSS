@@ -16,6 +16,11 @@ from src.estimator import (
 )
 from src.representation import TextVectorizer
 from src.training import ExperimentConfig
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from src.artifacts import save_bundle
 
 
 class TestModelBundle(unittest.TestCase):
@@ -201,3 +206,50 @@ class TestModelBundle(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             TextVectorizer().validate_fitted_state()
+
+
+    def test_save_bundle(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "model.joblib"
+
+            save_bundle(self.bundle, path)
+
+            self.assertTrue(path.is_file())
+            self.assertGreater(path.stat().st_size, 0)
+
+    def test_prevent_bundle_overwrite(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "model.joblib"
+
+            save_bundle(self.bundle, path)
+            original = path.read_bytes()
+
+            with self.assertRaises(FileExistsError):
+                save_bundle(self.bundle, path)
+
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_invalid_bundle_not_saved(self):
+        vectorizer = self.vectorizer.vectorizers["path"]
+        vectorizer.idf_ = vectorizer.idf_.copy() + 0.25
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "model.joblib"
+
+            with self.assertRaises(ValueError):
+                save_bundle(self.bundle, path)
+
+            self.assertFalse(path.exists())
+
+    def test_serialization_failure(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "model.joblib"
+
+            with patch(
+                "src.artifacts.joblib.dump",
+                side_effect=RuntimeError("Serialization failed"),
+            ):
+                with self.assertRaises(RuntimeError):
+                    save_bundle(self.bundle, path)
+
+            self.assertFalse(path.exists())
