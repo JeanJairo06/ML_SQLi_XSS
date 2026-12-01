@@ -1,4 +1,9 @@
 
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from src.training import build_report, save_report
 import unittest
 
 from src.contracts import (
@@ -193,3 +198,103 @@ class TestTraining(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             self.run_config(None)
+
+
+    def test_execution_timings(self):
+        result = self.run_config(
+            ExperimentConfig("M02", "R0-D", "original")
+        )
+
+        self.assertEqual(
+            len(result.timings), 7
+        )
+
+        for elapsed in result.timings.values():
+            self.assertGreaterEqual(elapsed, 0)
+
+        self.assertGreater(
+            result.timings["total_seconds"], 0
+        )
+
+    def test_matrix_cost(self):
+        result = self.run_config(
+            ExperimentConfig("M02", "R0-D", "original")
+        )
+
+        fit = result.matrix_cost["fit"]
+        evaluation = result.matrix_cost["evaluation"]
+
+        self.assertEqual(fit["rows"], 30)
+        self.assertEqual(evaluation["rows"], 6)
+        self.assertEqual(
+            fit["columns"], evaluation["columns"]
+        )
+        self.assertEqual(fit["dtype"], "float32")
+        self.assertGreater(fit["bytes"], 0)
+        self.assertGreater(fit["nnz"], 0)
+        self.assertGreaterEqual(fit["density"], 0)
+        self.assertLessEqual(fit["density"], 1)
+
+    def test_partition_fingerprints(self):
+        original = self.run_config(
+            ExperimentConfig("M02", "R0-D", "original")
+        )
+
+        balanced = self.run_config(
+            ExperimentConfig("M02", "R0-D", "balanced")
+        )
+
+        self.assertEqual(
+            original.evaluation_ids_sha256,
+            balanced.evaluation_ids_sha256,
+        )
+
+        self.assertNotEqual(
+            original.fit_ids_sha256,
+            balanced.fit_ids_sha256,
+        )
+
+        self.assertEqual(
+            len(original.fit_ids_sha256), 64
+        )
+
+    def test_report_generation(self):
+        result = self.run_config(
+            ExperimentConfig("M01", "R0-A", "original")
+        )
+
+        report = build_report(result)
+
+        self.assertEqual(
+            report["experiment_id"],
+            result.config.experiment_id,
+        )
+
+        self.assertEqual(
+            report["metrics"], result.metrics
+        )
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "report.json"
+
+            save_report(result, path)
+
+            content = path.read_text(encoding="utf-8")
+            stored = json.loads(content)
+
+            self.assertEqual(
+                stored["experiment_id"],
+                report["experiment_id"],
+            )
+
+            self.assertEqual(
+                stored["confusion_matrix"],
+                result.confusion_matrix.tolist(),
+            )
+
+            self.assertNotIn("/alpha", content)
+            self.assertNotIn("/beta", content)
+            self.assertNotIn("/gamma", content)
+
+            with self.assertRaises(FileExistsError):
+                save_report(result, path)

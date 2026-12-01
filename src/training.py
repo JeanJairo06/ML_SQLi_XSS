@@ -1,5 +1,13 @@
 
-from dataclasses import dataclass
+import hashlib
+import json
+import platform
+
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from importlib.metadata import version
+from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 
@@ -81,10 +89,45 @@ class TrainingResult:
     evaluation_support: dict
     confusion_matrix: np.ndarray
     metrics: dict
+    timings: dict
+    matrix_cost: dict
+    fit_ids_sha256: str
+    evaluation_ids_sha256: str
 
     @property
     def model_id(self) -> str:
         return self.config.model_id
+
+
+def fingerprint_records(records: list[DatasetRecord]) -> str:
+    content = json.dumps(
+        [record.sample_id for record in records],
+        separators=(",", ":"),
+    )
+
+    return hashlib.sha256(
+        content.encode("utf-8")
+    ).hexdigest()
+
+
+def matrix_statistics(matrix) -> dict:
+    # Medimos el almacenamiento de la matriz CSR.
+    size = (
+        matrix.data.nbytes
+        + matrix.indices.nbytes
+        + matrix.indptr.nbytes
+    )
+
+    rows, columns = matrix.shape
+
+    return {
+        "rows": int(rows),
+        "columns": int(columns),
+        "nnz": int(matrix.nnz),
+        "bytes": int(size),
+        "dtype": str(matrix.dtype),
+        "density": matrix.nnz / (rows * columns),
+    }
 
 
 def run_experiment(
@@ -97,6 +140,11 @@ def run_experiment(
 
     if not isinstance(config, ExperimentConfig):
         raise ValueError("Invalid experiment configuration")
+
+    started = perf_counter()
+    timings = {}
+
+    stage = perf_counter()
 
     fit, evaluation = split_development(
         original,
@@ -125,33 +173,66 @@ def run_experiment(
     if fit_groups & evaluation_groups:
         raise ValueError("Group overlap detected")
 
+    fit_hash = fingerprint_records(fit)
+    evaluation_hash = fingerprint_records(evaluation)
+
+    timings["preparation_seconds"] = perf_counter() - stage
+
     vectorizer = TextVectorizer(
         include_method=config.include_method,
         ngram_range=(3, 3),
     )
 
-    # Ajustamos exclusivamente con los datos de entrenamiento.
+    stage = perf_counter()
+
     training_batch = vectorizer.fit_transform(
         [record.request for record in fit]
     )
 
+    timings["vectorizer_fit_seconds"] = perf_counter() - stage
+
     estimator = ESTIMATORS[config.model_id]()
+
+    stage = perf_counter()
 
     estimator.fit(
         training_batch,
         [record.target for record in fit],
     )
 
+    timings["estimator_fit_seconds"] = perf_counter() - stage
+
+    stage = perf_counter()
+
     evaluation_batch = vectorizer.transform(
         [record.request for record in evaluation]
     )
 
+    timings["transform_seconds"] = perf_counter() - stage
+
+    stage = perf_counter()
+
     predictions = estimator.predict(evaluation_batch)
+
+    timings["prediction_seconds"] = perf_counter() - stage
+
+    stage = perf_counter()
 
     matrix = build_confusion_matrix(
         [record.target for record in evaluation],
         predictions,
     )
+
+    metrics = calculate_metrics(matrix)
+
+    timings["evaluation_seconds"] = perf_counter() - stage
+
+    matrix_cost = {
+        "fit": matrix_statistics(training_batch.matrix),
+        "evaluation": matrix_statistics(evaluation_batch.matrix),
+    }
+
+    timings["total_seconds"] = perf_counter() - started
 
     return TrainingResult(
         config=config,
@@ -160,5 +241,53 @@ def run_experiment(
         fit_support=fit_support,
         evaluation_support=evaluation_support,
         confusion_matrix=matrix,
-        metrics=calculate_metrics(matrix),
+        metrics=metrics,
+        timings=timings,
+        matrix_cost=matrix_cost,
+        fit_ids_sha256=fit_hash,
+        evaluation_ids_sha256=evaluation_hash,
     )
+
+
+def build_report(result: TrainingResult) -> dict:
+    return {
+        "report_version": "1.0",
+        "protocol": "PEI-v1.0",
+        "experiment_id": result.config.experiment_id,
+        "generated_at_utc": datetime.now(
+            timezone.utc
+        ).isoformat(),
+        "configuration": asdict(result.config),
+        "environment": {
+            "python": platform.python_version(),
+            "numpy": version("numpy"),
+            "scipy": version("scipy"),
+            "scikit_learn": version("scikit-learn"),
+        },
+        "traceability": {
+            "fit_ids_sha256": result.fit_ids_sha256,
+            "evaluation_ids_sha256": result.evaluation_ids_sha256,
+            "layout_hash": result.vectorizer.layout_hash,
+        },
+        "support": {
+            "fit": result.fit_support,
+            "evaluation": result.evaluation_support,
+        },
+        "confusion_matrix": result.confusion_matrix.tolist(),
+        "metrics": result.metrics,
+        "timings": result.timings,
+        "matrix_cost": result.matrix_cost,
+    }
+
+
+def save_report(result: TrainingResult, path: Path) -> None:
+    content = json.dumps(
+        build_report(result),
+        ensure_ascii=False,
+        indent=2,
+        allow_nan=False,
+    )
+
+    # Evitamos sobrescribir evidencias experimentales.
+    with path.open("x", encoding="utf-8") as file:
+        file.write(content + "\n")
