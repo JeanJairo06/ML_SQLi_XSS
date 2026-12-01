@@ -1,10 +1,16 @@
 
-from .contracts import HttpRequest
-import numpy as np
+import hashlib
+import json
+import re
+from dataclasses import dataclass
 
-from scipy.sparse import csr_matrix, hstack
+import numpy as np
+from scipy.sparse import csr_matrix, hstack, isspmatrix_csr
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.preprocessing import normalize
+
+from .contracts import HttpRequest
+
 
 TEXT_FIELDS = ("path", "query", "body")
 FULL_TEXT_FIELDS = ("method", *TEXT_FIELDS)
@@ -26,6 +32,40 @@ def project_text(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class RepresentationBatch:
+    matrix: csr_matrix
+    representation_id: str
+    layout_hash: str
+
+    def __post_init__(self):
+        if not isspmatrix_csr(self.matrix):
+            raise ValueError("Expected CSR matrix")
+
+        if self.matrix.dtype != np.float32:
+            raise ValueError("Expected float32 matrix")
+
+        if self.n_rows == 0 or self.n_features == 0:
+            raise ValueError("Empty representation")
+
+        if not np.isfinite(self.matrix.data).all():
+            raise ValueError("Non-finite representation values")
+
+        if not self.representation_id:
+            raise ValueError("Invalid representation ID")
+
+        if not re.fullmatch(r"[0-9a-f]{64}", self.layout_hash):
+            raise ValueError("Invalid layout hash")
+
+    @property
+    def n_rows(self) -> int:
+        return self.matrix.shape[0]
+
+    @property
+    def n_features(self) -> int:
+        return self.matrix.shape[1]
+
+
 class TextVectorizer:
 
     def __init__(
@@ -43,6 +83,8 @@ class TextVectorizer:
         self.include_method = include_method
         self.ngram_range = ngram_range
         self.vectorizers = None
+        self.layout_hash = None
+        self.n_features = None
 
     def _create_vectorizer(self, field):
         return TfidfVectorizer(
@@ -105,9 +147,19 @@ class TextVectorizer:
         if matrix.shape[1] == 0:
             raise ValueError("Empty training representation")
 
-        self.vectorizers = vectorizers
+        layout_hash = self._calculate_layout_hash(vectorizers)
 
-        return normalize(matrix, norm="l2", copy=False)
+        batch = RepresentationBatch(
+            matrix=normalize(matrix, norm="l2", copy=False),
+            representation_id="TXT-v1",
+            layout_hash=layout_hash,
+        )
+
+        self.vectorizers = vectorizers
+        self.layout_hash = layout_hash
+        self.n_features = batch.n_features
+
+        return batch
 
     def transform(self, requests):
         if self.vectorizers is None:
@@ -133,10 +185,19 @@ class TextVectorizer:
 
             blocks.append(block)
 
-        return normalize(
+        matrix = normalize(
             self._combine(blocks),
             norm="l2",
             copy=False,
+        )
+
+        if matrix.shape[1] != self.n_features:
+            raise ValueError("Representation dimension mismatch")
+
+        return RepresentationBatch(
+            matrix=matrix,
+            representation_id="TXT-v1",
+            layout_hash=self.layout_hash,
         )
 
     @staticmethod
@@ -146,3 +207,32 @@ class TextVectorizer:
             format="csr",
             dtype=np.float32,
         )
+
+    def _calculate_layout_hash(self, vectorizers):
+        layout = {
+            "representation": "TXT-v1",
+            "ngram_range": self.ngram_range,
+            "max_text_length": MAX_TEXT_LENGTH,
+            "fields": [
+                {
+                    "name": field,
+                    "features": (
+                        vectorizers[field]
+                        .get_feature_names_out()
+                        .tolist()
+                        if vectorizers[field] is not None
+                        else []
+                    ),
+                }
+                for field in self.fields
+            ],
+        }
+
+        content = json.dumps(
+            layout,
+            ensure_ascii=True,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
+        return hashlib.sha256(content.encode("utf-8")).hexdigest()
