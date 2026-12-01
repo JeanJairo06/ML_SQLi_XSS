@@ -63,15 +63,17 @@ def _windows_peak_rss_bytes() -> int:
 
 
 def _linux_peak_rss_bytes() -> int:
-
-    import resource
-
-    usage = resource.getrusage(
-        resource.RUSAGE_SELF
-    )
-
-    # Linux devuelve ru_maxrss en KiB.
-    return int(usage.ru_maxrss) * 1024
+    with open(
+        "/proc/self/status",
+        encoding="ascii",
+    ) as stream:
+        for line in stream:
+            if line.startswith("VmHWM:"):
+                parts = line.split()
+                if len(parts) != 3 or parts[2] != "kB":
+                    raise RuntimeError("Invalid VmHWM format")
+                return int(parts[1]) * 1024
+    raise RuntimeError("VmHWM not available")
 
 
 def peak_rss_bytes() -> int:
@@ -99,6 +101,11 @@ def memory_statistics() -> dict:
 
     return {
         "platform": sys.platform,
+        "measurement_backend": (
+            "GetProcessMemoryInfo.PeakWorkingSetSize"
+            if sys.platform == "win32"
+            else "procfs.VmHWM"
+        ),
         "measurement": (
             "process_lifetime_peak_resident_memory"
         ),

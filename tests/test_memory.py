@@ -1,9 +1,10 @@
 
 import unittest
 
-from unittest.mock import patch
+from unittest.mock import mock_open, patch
 
 from src.memory import (
+    _linux_peak_rss_bytes,
     peak_rss_bytes,
     memory_statistics,
 )
@@ -100,3 +101,34 @@ class TestMemory(unittest.TestCase):
         second = peak_rss_bytes()
 
         self.assertGreaterEqual(second, first)
+
+    def test_linux_vmhwm_conversion(self):
+
+        content = "VmRSS: 10000 kB\nVmHWM: 20480 kB\n"
+
+        with patch(
+            "builtins.open",
+            mock_open(read_data=content),
+        ):
+            self.assertEqual(
+                _linux_peak_rss_bytes(),
+                20971520,
+            )
+
+    def test_linux_missing_vmhwm(self):
+
+        with patch(
+            "builtins.open",
+            mock_open(read_data="VmRSS: 10000 kB\n"),
+        ):
+            with self.assertRaises(RuntimeError):
+                _linux_peak_rss_bytes()
+
+    def test_linux_invalid_vmhwm(self):
+
+        with patch(
+            "builtins.open",
+            mock_open(read_data="VmHWM: 20480 MB\n"),
+        ):
+            with self.assertRaises(RuntimeError):
+                _linux_peak_rss_bytes()
