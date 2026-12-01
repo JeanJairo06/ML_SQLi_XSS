@@ -27,8 +27,54 @@ ESTIMATORS = {
 
 
 @dataclass(frozen=True, slots=True)
-class TrainingResult:
+class ExperimentConfig:
     model_id: str
+    representation_id: str
+    treatment: str
+    holdout: int = 0
+
+    def __post_init__(self):
+        if self.model_id not in ESTIMATORS:
+            raise ValueError("Unsupported model")
+
+        if self.representation_id not in ("R0-A", "R0-D"):
+            raise ValueError("Unsupported representation")
+
+        if self.treatment not in ("original", "balanced"):
+            raise ValueError("Unsupported treatment")
+
+        if type(self.holdout) is not int or self.holdout != 0:
+            raise ValueError("Unsupported pilot holdout")
+
+    @property
+    def include_method(self) -> bool:
+        return self.representation_id == "R0-A"
+
+    @property
+    def use_balanced(self) -> bool:
+        return self.treatment == "balanced"
+
+    @property
+    def experiment_id(self) -> str:
+        return (
+            f"FI03-{self.model_id}-"
+            f"{self.representation_id}-"
+            f"{self.treatment}-B{self.holdout}"
+        )
+
+
+def pilot_configs() -> tuple[ExperimentConfig, ...]:
+    return tuple(
+        ExperimentConfig(model, representation, treatment)
+        for model in ("M01", "M02")
+        for representation in ("R0-A", "R0-D")
+        for treatment in ("original", "balanced")
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class TrainingResult:
+    config: ExperimentConfig
     vectorizer: TextVectorizer
     estimator: BaseEstimator
     fit_support: dict
@@ -36,26 +82,28 @@ class TrainingResult:
     confusion_matrix: np.ndarray
     metrics: dict
 
+    @property
+    def model_id(self) -> str:
+        return self.config.model_id
+
 
 def run_experiment(
     original: list[DatasetRecord],
     balanced: list[DatasetRecord],
     groups: dict[str, str],
     *,
-    model_id: str,
-    include_method: bool = False,
-    use_balanced: bool = False,
+    config: ExperimentConfig,
 ) -> TrainingResult:
 
-    if model_id not in ESTIMATORS:
-        raise ValueError("Unsupported model")
+    if not isinstance(config, ExperimentConfig):
+        raise ValueError("Invalid experiment configuration")
 
     fit, evaluation = split_development(
         original,
         balanced,
         groups,
-        use_balanced=use_balanced,
-        holdout=0,
+        use_balanced=config.use_balanced,
+        holdout=config.holdout,
     )
 
     fit_support = class_support(
@@ -78,7 +126,7 @@ def run_experiment(
         raise ValueError("Group overlap detected")
 
     vectorizer = TextVectorizer(
-        include_method=include_method,
+        include_method=config.include_method,
         ngram_range=(3, 3),
     )
 
@@ -87,7 +135,8 @@ def run_experiment(
         [record.request for record in fit]
     )
 
-    estimator = ESTIMATORS[model_id]()
+    estimator = ESTIMATORS[config.model_id]()
+
     estimator.fit(
         training_batch,
         [record.target for record in fit],
@@ -105,7 +154,7 @@ def run_experiment(
     )
 
     return TrainingResult(
-        model_id=model_id,
+        config=config,
         vectorizer=vectorizer,
         estimator=estimator,
         fit_support=fit_support,
