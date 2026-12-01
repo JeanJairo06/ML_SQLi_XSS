@@ -208,31 +208,53 @@ class TextVectorizer:
             dtype=np.float32,
         )
 
+
     def _calculate_layout_hash(self, vectorizers):
         layout = {
+            "hash_version": "2",
             "representation": "TXT-v1",
             "ngram_range": self.ngram_range,
             "max_text_length": MAX_TEXT_LENGTH,
-            "fields": [
-                {
-                    "name": field,
-                    "features": (
-                        vectorizers[field]
-                        .get_feature_names_out()
-                        .tolist()
-                        if vectorizers[field] is not None
-                        else []
-                    ),
-                }
-                for field in self.fields
-            ],
+            "fields": [],
         }
+
+        for field in self.fields:
+            vectorizer = vectorizers[field]
+
+            layout["fields"].append({
+                "name": field,
+                "features": (
+                    vectorizer.get_feature_names_out().tolist()
+                    if vectorizer is not None
+                    else []
+                ),
+                "idf": (
+                    vectorizer.idf_.tolist()
+                    if vectorizer is not None
+                    else []
+                ),
+            })
 
         content = json.dumps(
             layout,
             ensure_ascii=True,
             sort_keys=True,
             separators=(",", ":"),
+            allow_nan=False,
         )
 
-        return hashlib.sha256(content.encode("utf-8")).hexdigest()
+        return hashlib.sha256(
+            content.encode("utf-8")
+        ).hexdigest()
+
+
+    def validate_fitted_state(self) -> None:
+        if self.vectorizers is None:
+            raise ValueError("Vectorizer not fitted")
+
+        current_hash = self._calculate_layout_hash(
+            self.vectorizers
+        )
+
+        if current_hash != self.layout_hash:
+            raise ValueError("Vectorizer state mismatch")

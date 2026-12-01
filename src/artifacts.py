@@ -74,6 +74,10 @@ class ModelBundle:
         if classes != expected:
             raise ValueError("Estimator class mismatch")
 
+        if self.vectorizer.vectorizers is None:
+            raise ValueError("Vectorizer not fitted")
+
+        self.vectorizer.validate_fitted_state()
     @property
     def model_id(self) -> str:
         return self.config.model_id

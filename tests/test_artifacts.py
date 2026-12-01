@@ -156,3 +156,48 @@ class TestModelBundle(unittest.TestCase):
                 self.bundle,
                 contract_version="unknown",
             )
+
+
+    def test_same_vocabulary_different_idf(self):
+        vectorizer = TextVectorizer()
+
+        requests = self.requests + [self.requests[0]] * 5
+        vectorizer.fit_transform(requests)
+
+        original = self.vectorizer.vectorizers["path"]
+        alternative = vectorizer.vectorizers["path"]
+
+        self.assertEqual(
+            original.vocabulary_,
+            alternative.vocabulary_,
+        )
+
+        self.assertEqual(
+            self.vectorizer.n_features,
+            vectorizer.n_features,
+        )
+
+        self.assertNotEqual(
+            self.vectorizer.layout_hash,
+            vectorizer.layout_hash,
+        )
+
+        with self.assertRaises(ValueError):
+            replace(
+                self.bundle,
+                vectorizer=vectorizer,
+            )
+
+    def test_modified_idf_rejected(self):
+        vectorizer = self.vectorizer.vectorizers["path"]
+
+        vectorizer.idf_ = vectorizer.idf_.copy() + 0.25
+
+        with self.assertRaises(ValueError):
+            self.bundle.validate()
+
+    def test_fitted_state_validation(self):
+        self.vectorizer.validate_fitted_state()
+
+        with self.assertRaises(ValueError):
+            TextVectorizer().validate_fitted_state()
