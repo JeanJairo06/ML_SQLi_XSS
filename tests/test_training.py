@@ -24,9 +24,15 @@ from src.training import (
     DevelopmentConfig,
     development_configs,
     build_report,
-    save_report
+    save_report,
+    manual_configs,
 )
 from src.training import content_configs
+
+from src.manual_representation import (
+    ManualVectorizer,
+    manual_columns,
+)
 
 class TestTraining(unittest.TestCase):
 
@@ -598,3 +604,112 @@ class TestTraining(unittest.TestCase):
                     "R0-C3", "original", 0
                 )
             )
+
+    def test_manual_configurations(self):
+        configs = manual_configs()
+
+        self.assertEqual(len(configs), 40)
+
+        self.assertEqual(
+            len({c.experiment_id for c in configs}),
+            40,
+        )
+
+        self.assertEqual(
+            {c.representation_id for c in configs},
+            {"R1-A", "R1-B", "R1-C", "R1-D"},
+        )
+
+        self.assertTrue(
+            all(c.model_id == "M01" for c in configs)
+        )
+
+        self.assertTrue(
+            all(c.is_manual for c in configs)
+        )
+
+    @staticmethod
+    def synthetic_manual_projection(
+        request, *, representation_id
+    ):
+        size = len(manual_columns(representation_id))
+
+        values = {
+            "/alpha": 1.0,
+            "/beta": 2.0,
+            "/gamma": 3.0,
+        }
+
+        return (
+            values[request.path.raw],
+            *([None] * (size - 1)),
+        )
+
+    def test_manual_training_integration(self):
+        with patch(
+            "src.manual_representation.project_manual",
+            side_effect=self.synthetic_manual_projection,
+        ):
+            for representation in (
+                "R1-A", "R1-B", "R1-C", "R1-D"
+            ):
+                for treatment in ("original", "balanced"):
+                    with self.subTest(
+                        representation=representation,
+                        treatment=treatment,
+                    ):
+                        result = self.run_config(
+                            DevelopmentConfig(
+                                representation,
+                                treatment,
+                                0,
+                            )
+                        )
+
+                        self.assertIsInstance(
+                            result.vectorizer,
+                            ManualVectorizer,
+                        )
+
+                        self.assertEqual(
+                            result.metrics["total"], 6
+                        )
+
+                        self.assertEqual(
+                            result.estimator.representation_id,
+                            "MAN-v1",
+                        )
+
+                        self.assertEqual(
+                            result.vectorizer.n_features, 1
+                        )
+
+    def test_manual_report(self):
+        with patch(
+            "src.manual_representation.project_manual",
+            side_effect=self.synthetic_manual_projection,
+        ):
+            result = self.run_config(
+                DevelopmentConfig(
+                    "R1-A", "original", 0
+                )
+            )
+
+        report = build_report(result)
+        configuration = report["configuration"]
+
+        self.assertEqual(
+            configuration["extractor_version"], "0.3"
+        )
+
+        self.assertEqual(
+            configuration["nominal_features"], 30
+        )
+
+        self.assertEqual(
+            len(configuration["selected_columns"]), 1
+        )
+
+        self.assertNotIn(
+            "ngram_range", configuration
+        )

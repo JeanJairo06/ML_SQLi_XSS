@@ -26,6 +26,10 @@ from .evaluation import (
     calculate_metrics,
 )
 from .representation import TextVectorizer
+from .manual_representation import (
+    MANUAL_REPRESENTATIONS,
+    ManualVectorizer,
+)
 
 
 ESTIMATORS = {
@@ -96,6 +100,7 @@ class DevelopmentConfig:
             "R0-D",
             "R0-C3",
             "R0-C35",
+            *MANUAL_REPRESENTATIONS,
         ):
             raise ValueError("Unsupported representation")
 
@@ -108,6 +113,10 @@ class DevelopmentConfig:
     @property
     def model_id(self) -> str:
         return "M01"
+
+    @property
+    def is_manual(self) -> bool:
+        return self.representation_id in MANUAL_REPRESENTATIONS
 
     @property
     def include_method(self) -> bool:
@@ -154,10 +163,19 @@ def content_configs() -> tuple[DevelopmentConfig, ...]:
         for fold in range(5)
     )
 
+
+def manual_configs() -> tuple[DevelopmentConfig, ...]:
+    return tuple(
+        DevelopmentConfig(representation, treatment, fold)
+        for representation in MANUAL_REPRESENTATIONS
+        for treatment in ("original", "balanced")
+        for fold in range(5)
+    )
+
 @dataclass(frozen=True, slots=True)
 class TrainingResult:
     config: ExperimentConfig | DevelopmentConfig
-    vectorizer: TextVectorizer
+    vectorizer: TextVectorizer | ManualVectorizer
     estimator: BaseEstimator
     fit_support: dict
     evaluation_support: dict
@@ -255,14 +273,19 @@ def run_experiment(
 
     timings["preparation_seconds"] = perf_counter() - stage
 
-    vectorizer = TextVectorizer(
-        include_method=config.include_method,
-        ngram_range=config.ngram_range,
-        content_only=(
-            isinstance(config, DevelopmentConfig)
-            and config.content_only
-        ),
-    )
+    if isinstance(config, DevelopmentConfig) and config.is_manual:
+        vectorizer = ManualVectorizer(
+            representation_id=config.representation_id
+        )
+    else:
+        vectorizer = TextVectorizer(
+            include_method=config.include_method,
+            ngram_range=config.ngram_range,
+            content_only=(
+                isinstance(config, DevelopmentConfig)
+                and config.content_only
+            ),
+        )
 
     stage = perf_counter()
 
@@ -336,9 +359,22 @@ def build_report(result: TrainingResult) -> dict:
 
     if isinstance(result.config, DevelopmentConfig):
         configuration["model_id"] = result.config.model_id
-        configuration["ngram_range"] = list(
-            result.config.ngram_range
-        )
+
+        if result.config.is_manual:
+            configuration["extractor_version"] = "0.3"
+
+            configuration["nominal_features"] = len(
+                result.vectorizer.columns
+            )
+
+            configuration["selected_columns"] = [
+                list(column)
+                for column in result.vectorizer.selected_columns
+            ]
+        else:
+            configuration["ngram_range"] = list(
+                result.config.ngram_range
+            )
 
     return {
         "report_version": "1.0",
