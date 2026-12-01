@@ -29,6 +29,7 @@ from src.training import (
     hybrid_configs,
     context_configs,
     structural_configs,
+    TuningConfig,
 )
 from src.training import content_configs
 
@@ -940,4 +941,85 @@ class TestTraining(unittest.TestCase):
 
         self.assertNotIn(
             "ngram_range", configuration
+        )
+
+    def test_tuning_training_integration(self):
+        for model in ("M01", "M02"):
+            for value in (0.1, 1.0, 10.0):
+                with self.subTest(model=model, regularization=value):
+                    result = self.run_config(
+                        TuningConfig(
+                            "R0-A", model, value, 0
+                        )
+                    )
+
+                    self.assertEqual(
+                        result.estimator.regularization_c,
+                        value,
+                    )
+
+                    self.assertEqual(
+                        result.metrics["total"], 6
+                    )
+
+                    self.assertEqual(
+                        result.model_id, model
+                    )
+
+    def test_tuning_reference_equivalence(self):
+        reference = self.run_config(
+            DevelopmentConfig(
+                "R0-A", "balanced", 0
+            )
+        )
+
+        tuning = self.run_config(
+            TuningConfig(
+                "R0-A", "M01", 1.0, 0
+            )
+        )
+
+        self.assertEqual(
+            reference.fit_ids_sha256,
+            tuning.fit_ids_sha256,
+        )
+
+        self.assertEqual(
+            reference.evaluation_ids_sha256,
+            tuning.evaluation_ids_sha256,
+        )
+
+        self.assertEqual(
+            reference.vectorizer.layout_hash,
+            tuning.vectorizer.layout_hash,
+        )
+
+        self.assertEqual(
+            reference.metrics,
+            tuning.metrics,
+        )
+
+    def test_tuning_report(self):
+        result = self.run_config(
+            TuningConfig(
+                "R0-D", "M02", 10.0, 0
+            )
+        )
+
+        configuration = build_report(result)["configuration"]
+
+        self.assertEqual(
+            configuration["regularization_c"], 10.0
+        )
+
+        self.assertEqual(
+            configuration["model_id"], "M02"
+        )
+
+        self.assertEqual(
+            configuration["treatment"], "balanced"
+        )
+
+        self.assertEqual(
+            configuration["ngram_range"], [3, 3]
         )

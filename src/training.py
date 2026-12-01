@@ -315,7 +315,7 @@ def tuning_configs() -> tuple[TuningConfig, ...]:
 
 @dataclass(frozen=True, slots=True)
 class TrainingResult:
-    config: ExperimentConfig | DevelopmentConfig
+    config: ExperimentConfig | DevelopmentConfig | TuningConfig
     vectorizer: (
         TextVectorizer
         | ManualVectorizer
@@ -374,11 +374,11 @@ def run_experiment(
     balanced: list[DatasetRecord],
     groups: dict[str, str],
     *,
-    config: ExperimentConfig | DevelopmentConfig,
+    config: ExperimentConfig | DevelopmentConfig | TuningConfig,
 ) -> TrainingResult:
 
     if not isinstance(
-        config, (ExperimentConfig, DevelopmentConfig)
+        config, (ExperimentConfig, DevelopmentConfig, TuningConfig)
     ):
         raise ValueError("Invalid experiment configuration")
 
@@ -456,7 +456,13 @@ def run_experiment(
 
     timings["vectorizer_fit_seconds"] = perf_counter() - stage
 
-    estimator = ESTIMATORS[config.model_id]()
+    estimator = ESTIMATORS[config.model_id](
+        regularization_c=(
+            config.regularization_c
+            if isinstance(config, TuningConfig)
+            else 1.0
+        )
+    )
 
     stage = perf_counter()
 
@@ -516,6 +522,12 @@ def run_experiment(
 
 def build_report(result: TrainingResult) -> dict:
     configuration = asdict(result.config)
+
+    if isinstance(result.config, TuningConfig):
+        configuration["treatment"] = result.config.treatment
+        configuration["ngram_range"] = list(
+            result.config.ngram_range
+        )
 
     if isinstance(result.config, DevelopmentConfig):
         configuration["model_id"] = result.config.model_id
