@@ -242,6 +242,77 @@ def structural_configs() -> tuple[DevelopmentConfig, ...]:
         for fold in range(5)
     )
 
+
+TUNING_REPRESENTATIONS = ("R0-A", "R0-D")
+TUNING_MODELS = ("M01", "M02")
+TUNING_REGULARIZATION = (0.1, 1.0, 10.0)
+
+
+@dataclass(frozen=True, slots=True)
+class TuningConfig:
+    representation_id: str
+    model_id: str
+    regularization_c: float
+    holdout: int
+
+    def __post_init__(self):
+        if self.representation_id not in TUNING_REPRESENTATIONS:
+            raise ValueError("Unsupported tuning representation")
+
+        if self.model_id not in TUNING_MODELS:
+            raise ValueError("Unsupported tuning model")
+
+        if (
+            type(self.regularization_c) not in (int, float)
+            or self.regularization_c not in TUNING_REGULARIZATION
+        ):
+            raise ValueError("Unsupported tuning regularization")
+
+        if type(self.holdout) is not int or not 0 <= self.holdout <= 4:
+            raise ValueError("Invalid tuning holdout")
+
+    @property
+    def treatment(self) -> str:
+        return "balanced"
+
+    @property
+    def use_balanced(self) -> bool:
+        return True
+
+    @property
+    def include_method(self) -> bool:
+        return self.representation_id == "R0-A"
+
+    @property
+    def ngram_range(self) -> tuple[int, int]:
+        return (3, 3)
+
+    @property
+    def experiment_id(self) -> str:
+        return (
+            f"FI05-{self.model_id}-"
+            f"{self.representation_id}-"
+            f"{self.treatment}-"
+            f"C{self.regularization_c:g}-"
+            f"B{self.holdout}"
+        )
+
+
+def tuning_configs() -> tuple[TuningConfig, ...]:
+    # Espacio de busqueda acotado por PEI-v1.0.
+    return tuple(
+        TuningConfig(
+            representation_id=representation,
+            model_id=model,
+            regularization_c=value,
+            holdout=fold,
+        )
+        for representation in TUNING_REPRESENTATIONS
+        for model in TUNING_MODELS
+        for value in TUNING_REGULARIZATION
+        for fold in range(5)
+    )
+
 @dataclass(frozen=True, slots=True)
 class TrainingResult:
     config: ExperimentConfig | DevelopmentConfig
