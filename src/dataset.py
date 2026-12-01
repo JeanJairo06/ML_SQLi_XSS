@@ -257,31 +257,31 @@ def split_development(
     return fit, evaluation
 
 
-    def class_support(
-        records: list[DatasetRecord],
-        groups: dict[str, str],
-        *,
-        require_all_classes: bool = False,
-    ) -> dict:
+def class_support(
+    records: list[DatasetRecord],
+    groups: dict[str, str],
+    *,
+    require_all_classes: bool = False,
+) -> dict:
 
-        counts = {label: 0 for label in AttackClass}
-        components = {label: set() for label in AttackClass}
+    counts = {label: 0 for label in AttackClass}
+    components = {label: set() for label in AttackClass}
 
-        for record in records:
-            if record.sample_id not in groups:
-                raise ValueError("Missing group assignment")
+    for record in records:
+        if record.sample_id not in groups:
+            raise ValueError("Missing group assignment")
 
-            counts[record.target] += 1
-            components[record.target].add(groups[record.sample_id])
+        counts[record.target] += 1
+        components[record.target].add(groups[record.sample_id])
 
-        # El entrenamiento requiere representación de las tres clases.
-        if require_all_classes and any(n == 0 for n in counts.values()):
-            raise ValueError("Missing training class")
+    # El entrenamiento requiere representación de las tres clases.
+    if require_all_classes and any(n == 0 for n in counts.values()):
+        raise ValueError("Missing training class")
 
-        return {
-            label.value: {
-                "samples": counts[label],
-                "groups": len(components[label]),
-            }
-            for label in AttackClass
+    return {
+        label.value: {
+            "samples": counts[label],
+            "groups": len(components[label]),
         }
+        for label in AttackClass
+    }
