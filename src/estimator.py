@@ -1,23 +1,27 @@
 
 import warnings
+from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
 from sklearn.exceptions import ConvergenceWarning
+from sklearn.linear_model import LogisticRegression
 from sklearn.svm import LinearSVC
 
 from .contracts import AttackClass, CLASS_ORDER
 from .representation import RepresentationBatch
 
 
-class LinearSVMEstimator:
-
-    MODEL_ID = "M02"
+class BaseEstimator(ABC):
 
     def __init__(self):
         self.model = None
         self.representation_id = None
         self.layout_hash = None
         self.n_features = None
+
+    @abstractmethod
+    def _create_model(self):
+        pass
 
     def fit(
         self,
@@ -40,15 +44,7 @@ class LinearSVMEstimator:
         if set(targets) != set(CLASS_ORDER):
             raise ValueError("Missing training class")
 
-        model = LinearSVC(
-            C=1.0,
-            penalty="l2",
-            loss="squared_hinge",
-            dual="auto",
-            class_weight=None,
-            random_state=20261201,
-            max_iter=10000,
-        )
+        model = self._create_model()
 
         # No aceptamos un ajuste sin convergencia.
         with warnings.catch_warnings():
@@ -88,4 +84,34 @@ class LinearSVMEstimator:
         return tuple(
             AttackClass(value)
             for value in predictions
+        )
+
+
+class LinearSVMEstimator(BaseEstimator):
+
+    MODEL_ID = "M02"
+
+    def _create_model(self):
+        return LinearSVC(
+            C=1.0,
+            penalty="l2",
+            loss="squared_hinge",
+            dual="auto",
+            class_weight=None,
+            random_state=20261201,
+            max_iter=10000,
+        )
+
+
+class LogisticRegressionEstimator(BaseEstimator):
+
+    MODEL_ID = "M01"
+
+    def _create_model(self):
+        return LogisticRegression(
+            C=1.0,
+            solver="lbfgs",
+            class_weight=None,
+            random_state=20261201,
+            max_iter=10000,
         )

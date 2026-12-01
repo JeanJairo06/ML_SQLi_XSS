@@ -6,11 +6,16 @@ import numpy as np
 from scipy.sparse import csr_matrix
 
 from src.contracts import AttackClass
-from src.estimator import LinearSVMEstimator
+from src.estimator import (
+    LinearSVMEstimator,
+    LogisticRegressionEstimator,
+)
 from src.representation import RepresentationBatch
 
 
 class TestLinearSVMEstimator(unittest.TestCase):
+
+    estimator_class = LinearSVMEstimator
 
     def setUp(self):
         self.batch = RepresentationBatch(
@@ -39,7 +44,7 @@ class TestLinearSVMEstimator(unittest.TestCase):
         ]
 
     def fitted_estimator(self):
-        estimator = LinearSVMEstimator()
+        estimator = self.estimator_class()
         estimator.fit(self.batch, self.targets)
 
         return estimator
@@ -53,19 +58,19 @@ class TestLinearSVMEstimator(unittest.TestCase):
         )
 
     def test_predict_before_fit(self):
-        estimator = LinearSVMEstimator()
+        estimator = self.estimator_class()
 
         with self.assertRaises(ValueError):
             estimator.predict(self.batch)
 
     def test_target_count_mismatch(self):
-        estimator = LinearSVMEstimator()
+        estimator = self.estimator_class()
 
         with self.assertRaises(ValueError):
             estimator.fit(self.batch, self.targets[:-1])
 
     def test_missing_training_class(self):
-        estimator = LinearSVMEstimator()
+        estimator = self.estimator_class()
 
         with self.assertRaises(ValueError):
             estimator.fit(
@@ -74,7 +79,7 @@ class TestLinearSVMEstimator(unittest.TestCase):
             )
 
     def test_invalid_target(self):
-        estimator = LinearSVMEstimator()
+        estimator = self.estimator_class()
 
         with self.assertRaises(ValueError):
             estimator.fit(self.batch, ["unknown"] * 6)
@@ -110,3 +115,8 @@ class TestLinearSVMEstimator(unittest.TestCase):
             with self.subTest(batch=batch):
                 with self.assertRaises(ValueError):
                     estimator.predict(batch)
+
+
+class TestLogisticRegressionEstimator(TestLinearSVMEstimator):
+
+    estimator_class = LogisticRegressionEstimator
