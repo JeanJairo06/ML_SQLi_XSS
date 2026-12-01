@@ -1,7 +1,12 @@
 
 from collections.abc import Mapping
 
-from .contracts import CaptureState, FieldObservation, HttpRequest
+from .contracts import (
+    CaptureState,
+    FieldObservation,
+    HttpRequest,
+    HTTP_CONTRACT_VERSION,
+)
 
 HTTP_FIELDS = ("method", "path", "query", "body")
 
@@ -72,3 +77,53 @@ def validate_http(
         raise ValueError("Request exceeds byte limit")
 
     return request
+
+
+def parse_http_envelope(
+    payload: Mapping,
+    *,
+    field_limits: Mapping[str, int],
+    max_request_bytes: int,
+) -> HttpRequest:
+
+    if not isinstance(payload, Mapping):
+        raise ValueError("Invalid HTTP envelope")
+
+    if set(payload) != {"contract_version", "predictors"}:
+        raise ValueError("Invalid envelope fields")
+
+    if payload["contract_version"] != HTTP_CONTRACT_VERSION:
+        raise ValueError("Unsupported contract version")
+
+    predictors = payload["predictors"]
+
+    if not isinstance(predictors, Mapping):
+        raise ValueError("Invalid predictors")
+
+    if set(predictors) != set(HTTP_FIELDS):
+        raise ValueError("Invalid HTTP fields")
+
+    observations = {}
+
+    for name in HTTP_FIELDS:
+        field = predictors[name]
+
+        if not isinstance(field, Mapping):
+            raise ValueError(f"Invalid field: {name}")
+
+        if set(field) != {"state", "raw"}:
+            raise ValueError(f"Invalid observation: {name}")
+
+        try:
+            state = CaptureState(field["state"])
+        except (ValueError, TypeError):
+            raise ValueError(f"Invalid capture state: {name}") from None
+
+        observations[name] = FieldObservation(state, field["raw"])
+
+    # Reutilizamos las mismas reglas de validación del entrenamiento.
+    return validate_http(
+        HttpRequest(**observations),
+        field_limits=field_limits,
+        max_request_bytes=max_request_bytes,
+    )

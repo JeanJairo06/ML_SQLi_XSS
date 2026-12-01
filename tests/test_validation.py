@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from src.contracts import CaptureState, FieldObservation, HttpRequest
 from src.validation import validate_http
-
+from src.validation import validate_http, parse_http_envelope
 
 class TestHttpValidation(unittest.TestCase):
 
@@ -79,6 +79,74 @@ class TestHttpValidation(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             self.validate(request)
+
+    
+    def envelope(self):
+        return {
+            "contract_version": "oe4.http.v1",
+            "predictors": {
+                name: {
+                    "state": getattr(self.request, name).state.value,
+                    "raw": getattr(self.request, name).raw,
+                }
+                for name in ("method", "path", "query", "body")
+            },
+        }
+
+    def parse(self, payload):
+        return parse_http_envelope(
+            payload,
+            field_limits=self.limits,
+            max_request_bytes=400,
+        )
+
+    def test_valid_envelope(self):
+        self.assertEqual(
+            self.parse(self.envelope()),
+            self.request,
+        )
+
+    def test_invalid_version(self):
+        payload = self.envelope()
+        payload["contract_version"] = "unknown"
+
+        with self.assertRaises(ValueError):
+            self.parse(payload)
+
+    def test_extra_envelope_field(self):
+        payload = self.envelope()
+        payload["target"] = "benign"
+
+        with self.assertRaises(ValueError):
+            self.parse(payload)
+
+    def test_missing_predictor(self):
+        payload = self.envelope()
+        del payload["predictors"]["path"]
+
+        with self.assertRaises(ValueError):
+            self.parse(payload)
+
+    def test_invalid_observation(self):
+        payload = self.envelope()
+        payload["predictors"]["body"] = {"state": "absent"}
+
+        with self.assertRaises(ValueError):
+            self.parse(payload)
+
+    def test_invalid_envelope_capture(self):
+        payload = self.envelope()
+        payload["predictors"]["body"]["state"] = "present"
+
+        with self.assertRaises(ValueError):
+            self.parse(payload)
+
+    def test_envelope_byte_limit(self):
+        self.limits["path"] = 2
+
+        with self.assertRaises(ValueError):
+            self.parse(self.envelope())
+
 
 
 if __name__ == "__main__":
