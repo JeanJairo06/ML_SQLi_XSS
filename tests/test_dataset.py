@@ -9,7 +9,13 @@ import unittest
 
 from src.contracts import AttackClass, CaptureState
 from src.dataset import adapt_row
+from dataclasses import replace
 
+from src.dataset import (
+    development_fold,
+    load_train_groups,
+    split_development,
+)
 
 class TestDatasetAdapter(unittest.TestCase):
 
@@ -189,6 +195,97 @@ class TestDatasetAdapter(unittest.TestCase):
 
                 with self.assertRaises(ValueError):
                     self.load_rows([self.row])
+    
+
+    def development_fixture(self):
+        records = []
+
+        for value in ("a", "b", "c", "d"):
+            self.row["sample_id"] = value * 64
+            records.extend(self.load_rows([self.row]))
+
+        groups = {
+            "a" * 64: "group-a",
+            "b" * 64: "group-b",
+            "c" * 64: "group-a",
+            "d" * 64: "group-c",
+        }
+
+        return records, groups
+
+    def test_development_fold(self):
+        self.assertEqual(development_fold("group-a"), 4)
+        self.assertEqual(development_fold("group-b"), 0)
+        self.assertEqual(development_fold("group-c"), 2)
+
+    def test_group_separation(self):
+        records, groups = self.development_fixture()
+
+        fit, evaluation = split_development(
+            records, records, groups
+        )
+
+        fit_groups = {groups[r.sample_id] for r in fit}
+        eval_groups = {groups[r.sample_id] for r in evaluation}
+
+        self.assertFalse(fit_groups & eval_groups)
+
+    def test_shared_evaluation(self):
+        records, groups = self.development_fixture()
+        balanced = records[:2]
+
+        _, original_eval = split_development(
+            records, balanced, groups
+        )
+
+        balanced_fit, balanced_eval = split_development(
+            records, balanced, groups, use_balanced=True
+        )
+
+        self.assertEqual(original_eval, balanced_eval)
+        self.assertEqual(balanced_fit, [records[0]])
+
+    def test_invalid_balanced_subset(self):
+        records, groups = self.development_fixture()
+
+        invalid = replace(records[0], target=AttackClass.XSS)
+
+        with self.assertRaises(ValueError):
+            split_development(records, [invalid], groups)
+
+    def test_incomplete_group_map(self):
+        records, groups = self.development_fixture()
+        del groups[records[0].sample_id]
+
+        with self.assertRaises(ValueError):
+            split_development(records, records, groups)
+
+    def test_load_train_groups(self):
+        content = (
+            "sample_id,strong_component_id,role\n"
+            "a,group-a,train\n"
+            "b,group-b,validation\n"
+        ).encode("utf-8")
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "groups.csv"
+            path.write_bytes(content)
+
+            groups = load_train_groups(
+                path,
+                expected_sha256=hashlib.sha256(content).hexdigest(),
+                expected_rows=1,
+            )
+
+            self.assertEqual(groups, {"a": "group-a"})
+
+            with self.assertRaises(ValueError):
+                load_train_groups(
+                    path,
+                    expected_sha256="0" * 64,
+                    expected_rows=1,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
