@@ -1,4 +1,5 @@
 
+import math
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
@@ -67,6 +68,18 @@ class PredictionBatch:
     @property
     def n_rows(self) -> int:
         return len(self.predictions)
+
+
+def validate_regularization_c(value: float) -> float:
+    if type(value) not in (int, float):
+        raise ValueError("Invalid regularization C")
+
+    value = float(value)
+
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("Invalid regularization C")
+
+    return value
 
 
 class BaseEstimator(ABC):
@@ -180,9 +193,15 @@ class LinearSVMEstimator(BaseEstimator):
     MODEL_ID = "M02"
     SCORE_KIND = "margin"
 
+    def __init__(self, *, regularization_c: float = 1.0):
+        super().__init__()
+        self.regularization_c = validate_regularization_c(
+            regularization_c
+        )
+
     def _create_model(self):
         return LinearSVC(
-            C=1.0,
+            C=self.regularization_c,
             penalty="l2",
             loss="squared_hinge",
             dual="auto",
@@ -200,9 +219,15 @@ class LogisticRegressionEstimator(BaseEstimator):
     MODEL_ID = "M01"
     SCORE_KIND = "probability"
 
+    def __init__(self, *, regularization_c: float = 1.0):
+        super().__init__()
+        self.regularization_c = validate_regularization_c(
+            regularization_c
+        )
+
     def _create_model(self):
         return LogisticRegression(
-            C=1.0,
+            C=self.regularization_c,
             solver="lbfgs",
             class_weight=None,
             random_state=20261201,
