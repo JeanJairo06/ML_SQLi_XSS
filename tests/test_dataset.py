@@ -1,4 +1,10 @@
+import hashlib
+import json
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from src.dataset import load_dataset
 import unittest
 
 from src.contracts import AttackClass, CaptureState
@@ -81,6 +87,57 @@ class TestDatasetAdapter(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.adapt()
 
+
+    def load_rows(self, rows, expected_hash=None, expected_rows=None):
+        content = "".join(
+            json.dumps(row) + "\n" for row in rows
+        ).encode("utf-8")
+
+        digest = hashlib.sha256(content).hexdigest()
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "dataset.jsonl"
+            path.write_bytes(content)
+
+            return load_dataset(
+                path,
+                expected_sha256=(
+                    digest if expected_hash is None else expected_hash
+                ),
+                expected_rows=(
+                    len(rows) if expected_rows is None else expected_rows
+                ),
+                field_limits=dict.fromkeys(
+                    ("method", "path", "query", "body"), 100
+                ),
+                max_request_bytes=400,
+            )
+
+    def test_load_dataset(self):
+        self.row["sample_id"] = "a" * 64
+
+        records = self.load_rows([self.row])
+
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].target, AttackClass.BENIGN)
+
+    def test_hash_mismatch(self):
+        self.row["sample_id"] = "a" * 64
+
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self.load_rows([self.row], expected_hash="0" * 64)
+
+    def test_duplicate_sample_id(self):
+        self.row["sample_id"] = "a" * 64
+
+        with self.assertRaises(ValueError):
+            self.load_rows([self.row, self.row])
+
+    def test_row_count_mismatch(self):
+        self.row["sample_id"] = "a" * 64
+
+        with self.assertRaisesRegex(ValueError, "dataset size"):
+            self.load_rows([self.row], expected_rows=2)
 
 if __name__ == "__main__":
     unittest.main()
