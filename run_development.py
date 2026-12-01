@@ -7,6 +7,9 @@ from datetime import datetime, timezone
 from statistics import mean, stdev
 
 import numpy as np
+import argparse
+
+from src.training import content_configs
 
 from run_pilot import (
     ROOT,
@@ -40,6 +43,27 @@ def require(condition, message):
 
 
 def main():
+
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        "--scope",
+        choices=("text", "content"),
+        default="text",
+    )
+
+    args = parser.parse_args()
+
+    configs = (
+        content_configs()
+        if args.scope == "content"
+        else development_configs()
+    )
+
+    representations = tuple(dict.fromkeys(
+        config.representation_id for config in configs
+    ))
+
     require(
         not git("status", "--porcelain"),
         "Git working tree is not clean",
@@ -103,9 +127,16 @@ def main():
         "Incomplete evaluation coverage",
     )
 
-    run_id = datetime.now(timezone.utc).strftime(
-        "FI04_R0_%Y%m%dT%H%M%S_%fZ"
+    prefix = (
+        "FI04_R0C"
+        if args.scope == "content"
+        else "FI04_R0"
     )
+
+    run_id = datetime.now(timezone.utc).strftime(
+        f"{prefix}_%Y%m%dT%H%M%S_%fZ"
+    )
+
 
     directory = ROOT / "reports" / run_id
     directory.mkdir(parents=True, exist_ok=False)
@@ -130,8 +161,6 @@ def main():
 
     summary = []
     fit_hashes = {}
-
-    configs = development_configs()
 
     for index, config in enumerate(configs, start=1):
         print(
@@ -212,6 +241,13 @@ def main():
             "matrix_bytes": result.matrix_cost["fit"]["bytes"],
             "confusion_matrix": result.confusion_matrix.tolist(),
             "report_sha256": file_hash(report_path),
+            "fit_zero_rows": (
+                result.matrix_cost["fit"]["zero_rows"]
+            ),
+            "evaluation_zero_rows": (
+                result.matrix_cost["evaluation"]["zero_rows"]
+            ),
+
         }
 
         summary.append(entry)
@@ -226,7 +262,7 @@ def main():
     # Consolidamos cada combinacion de cinco folds.
     consolidated = []
 
-    for representation in ("R0-A", "R0-B", "R0-D"):
+    for representation in representations:
         for treatment in ("original", "balanced"):
             entries = [
                 entry for entry in summary
@@ -291,6 +327,16 @@ def main():
                     e["total_seconds"] for e in entries
                 ),
                 "confusion_matrix": matrix.tolist(),
+                "evaluation_zero_rows": sum(
+                    e["evaluation_zero_rows"]
+                    for e in entries
+                ),
+                "evaluation_zero_rate": (
+                    sum(
+                        e["evaluation_zero_rows"]
+                        for e in entries
+                    ) / int(matrix.sum())
+                ),
             })
 
     write_json(
@@ -307,8 +353,10 @@ def main():
     print(json.dumps(consolidated, indent=2))
 
     print(f"\nResultados: {directory}")
-    print("FI04 R0: 30/30 COMPLETED")
+    print(f"FI04 {prefix}: {len(summary)}/{len(configs)} COMPLETED")
+
 
 
 if __name__ == "__main__":
     main()
+
