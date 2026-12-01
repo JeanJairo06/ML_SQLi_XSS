@@ -63,6 +63,10 @@ class ExperimentConfig:
         return self.treatment == "balanced"
 
     @property
+    def ngram_range(self) -> tuple[int, int]:
+        return (3, 3)
+
+    @property
     def experiment_id(self) -> str:
         return (
             f"FI03-{self.model_id}-"
@@ -81,8 +85,63 @@ def pilot_configs() -> tuple[ExperimentConfig, ...]:
 
 
 @dataclass(frozen=True, slots=True)
+class DevelopmentConfig:
+    representation_id: str
+    treatment: str
+    holdout: int
+
+    def __post_init__(self):
+        if self.representation_id not in (
+            "R0-A", "R0-B", "R0-D"
+        ):
+            raise ValueError("Unsupported representation")
+
+        if self.treatment not in ("original", "balanced"):
+            raise ValueError("Unsupported treatment")
+
+        if type(self.holdout) is not int or not 0 <= self.holdout <= 4:
+            raise ValueError("Invalid development holdout")
+
+    @property
+    def model_id(self) -> str:
+        return "M01"
+
+    @property
+    def include_method(self) -> bool:
+        return self.representation_id != "R0-D"
+
+    @property
+    def use_balanced(self) -> bool:
+        return self.treatment == "balanced"
+
+    @property
+    def ngram_range(self) -> tuple[int, int]:
+        if self.representation_id == "R0-B":
+            return (3, 5)
+
+        return (3, 3)
+
+    @property
+    def experiment_id(self) -> str:
+        return (
+            f"FI04-{self.model_id}-"
+            f"{self.representation_id}-"
+            f"{self.treatment}-B{self.holdout}"
+        )
+
+
+def development_configs() -> tuple[DevelopmentConfig, ...]:
+    return tuple(
+        DevelopmentConfig(representation, treatment, fold)
+        for representation in ("R0-A", "R0-B", "R0-D")
+        for treatment in ("original", "balanced")
+        for fold in range(5)
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class TrainingResult:
-    config: ExperimentConfig
+    config: ExperimentConfig | DevelopmentConfig
     vectorizer: TextVectorizer
     estimator: BaseEstimator
     fit_support: dict
@@ -135,10 +194,12 @@ def run_experiment(
     balanced: list[DatasetRecord],
     groups: dict[str, str],
     *,
-    config: ExperimentConfig,
+    config: ExperimentConfig | DevelopmentConfig,
 ) -> TrainingResult:
 
-    if not isinstance(config, ExperimentConfig):
+    if not isinstance(
+        config, (ExperimentConfig, DevelopmentConfig)
+    ):
         raise ValueError("Invalid experiment configuration")
 
     started = perf_counter()
@@ -180,11 +241,12 @@ def run_experiment(
 
     vectorizer = TextVectorizer(
         include_method=config.include_method,
-        ngram_range=(3, 3),
+        ngram_range=config.ngram_range,
     )
 
     stage = perf_counter()
 
+    # Ajustamos exclusivamente con los datos de entrenamiento.
     training_batch = vectorizer.fit_transform(
         [record.request for record in fit]
     )
@@ -250,6 +312,14 @@ def run_experiment(
 
 
 def build_report(result: TrainingResult) -> dict:
+    configuration = asdict(result.config)
+
+    if isinstance(result.config, DevelopmentConfig):
+        configuration["model_id"] = result.config.model_id
+        configuration["ngram_range"] = list(
+            result.config.ngram_range
+        )
+
     return {
         "report_version": "1.0",
         "protocol": "PEI-v1.0",
@@ -257,7 +327,7 @@ def build_report(result: TrainingResult) -> dict:
         "generated_at_utc": datetime.now(
             timezone.utc
         ).isoformat(),
-        "configuration": asdict(result.config),
+        "configuration": configuration,
         "environment": {
             "python": platform.python_version(),
             "numpy": version("numpy"),

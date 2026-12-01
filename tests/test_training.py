@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from src.training import build_report, save_report
 import unittest
 import hashlib
 from dataclasses import replace
@@ -16,13 +15,17 @@ from src.contracts import (
     HttpRequest,
 )
 from src.dataset import DatasetRecord, development_fold
+
 from src.training import (
     ExperimentConfig,
     TrainingResult,
     pilot_configs,
     run_experiment,
+    DevelopmentConfig,
+    development_configs,
+    build_report,
+    save_report
 )
-
 
 class TestTraining(unittest.TestCase):
 
@@ -452,3 +455,62 @@ class TestTraining(unittest.TestCase):
         self.assertEqual(self.original, original)
         self.assertEqual(self.balanced, balanced)
         self.assertEqual(self.groups, groups)
+
+
+    def test_development_configurations(self):
+        configs = development_configs()
+
+        self.assertEqual(len(configs), 30)
+
+        self.assertEqual(
+            len({c.experiment_id for c in configs}),
+            30,
+        )
+
+        self.assertEqual(
+            {c.holdout for c in configs},
+            {0, 1, 2, 3, 4},
+        )
+
+        self.assertTrue(
+            all(c.model_id == "M01" for c in configs)
+        )
+
+    def test_development_ngram_range(self):
+        config = DevelopmentConfig("R0-B", "original", 0)
+
+        result = self.run_config(config)
+
+        self.assertEqual(config.ngram_range, (3, 5))
+        self.assertEqual(
+            result.vectorizer.ngram_range,
+            (3, 5),
+        )
+        self.assertEqual(result.metrics["total"], 6)
+
+    def test_alternative_holdout(self):
+        config = DevelopmentConfig("R0-A", "original", 1)
+
+        result = self.run_config(config)
+
+        self.assertEqual(
+            result.matrix_cost["fit"]["rows"], 6
+        )
+
+        self.assertEqual(
+            result.metrics["total"], 30
+        )
+
+    def test_invalid_development_configuration(self):
+        cases = (
+            ("unknown", "original", 0),
+            ("R0-A", "unknown", 0),
+            ("R0-A", "original", -1),
+            ("R0-A", "original", 5),
+            ("R0-A", "original", True),
+        )
+
+        for arguments in cases:
+            with self.subTest(arguments=arguments):
+                with self.assertRaises(ValueError):
+                    DevelopmentConfig(*arguments)
