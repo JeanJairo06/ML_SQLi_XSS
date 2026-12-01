@@ -139,5 +139,56 @@ class TestDatasetAdapter(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "dataset size"):
             self.load_rows([self.row], expected_rows=2)
 
+
+    def load_content(self, content):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "dataset.jsonl"
+            path.write_bytes(content)
+
+            return load_dataset(
+                path,
+                expected_sha256=hashlib.sha256(content).hexdigest(),
+                expected_rows=1,
+                field_limits=dict.fromkeys(
+                    ("method", "path", "query", "body"), 100
+                ),
+                max_request_bytes=400,
+            )
+
+    def test_invalid_json(self):
+        with self.assertRaisesRegex(ValueError, "line 1"):
+            self.load_content(b'{"predictors":')
+
+    def test_duplicate_json_key(self):
+        self.row["sample_id"] = "a" * 64
+        content = json.dumps(self.row)
+        content = content.replace(
+            '"method": "GET"',
+            '"method": "GET", "method": "GET"',
+            1,
+        )
+
+        with self.assertRaises(ValueError):
+            self.load_content(content.encode("utf-8"))
+
+    def test_invalid_json_constant(self):
+        self.row["sample_id"] = "a" * 64
+        self.row["metadata"]["value"] = float("nan")
+
+        with self.assertRaises(ValueError):
+            self.load_rows([self.row])
+
+    def test_invalid_utf8(self):
+        with self.assertRaisesRegex(ValueError, "line 1"):
+            self.load_content(b"\xff\n")
+
+    def test_invalid_sample_id(self):
+        for sample_id in (None, "", "abc", "A" * 64):
+            with self.subTest(sample_id=sample_id):
+                self.row["sample_id"] = sample_id
+
+                with self.assertRaises(ValueError):
+                    self.load_rows([self.row])
+
 if __name__ == "__main__":
     unittest.main()
