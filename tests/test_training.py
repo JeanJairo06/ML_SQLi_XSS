@@ -26,6 +26,7 @@ from src.training import (
     build_report,
     save_report
 )
+from src.training import content_configs
 
 class TestTraining(unittest.TestCase):
 
@@ -514,3 +515,86 @@ class TestTraining(unittest.TestCase):
             with self.subTest(arguments=arguments):
                 with self.assertRaises(ValueError):
                     DevelopmentConfig(*arguments)
+
+
+    def test_content_configurations(self):
+        configs = content_configs()
+
+        self.assertEqual(len(configs), 20)
+
+        self.assertEqual(
+            len({c.experiment_id for c in configs}),
+            20,
+        )
+
+        for config in configs:
+            self.assertTrue(config.content_only)
+            self.assertFalse(config.include_method)
+
+            expected = (
+                (3, 5)
+                if config.representation_id == "R0-C35"
+                else (3, 3)
+            )
+
+            self.assertEqual(config.ngram_range, expected)
+
+    def test_content_only_training(self):
+        records = {}
+
+        for record in self.original:
+            request = record.request
+
+            if development_fold(
+                self.groups[record.sample_id]
+            ) != 0:
+                request = replace(
+                    request,
+                    query=FieldObservation(
+                        CaptureState.PRESENT,
+                        request.path.raw[1:],
+                    ),
+                )
+
+            records[record.sample_id] = replace(
+                record,
+                request=request,
+            )
+
+        self.original = [
+            records[r.sample_id] for r in self.original
+        ]
+
+        self.balanced = [
+            records[r.sample_id] for r in self.balanced
+        ]
+
+        for representation in ("R0-C3", "R0-C35"):
+            with self.subTest(representation=representation):
+                result = self.run_config(
+                    DevelopmentConfig(
+                        representation, "original", 0
+                    )
+                )
+
+                self.assertEqual(
+                    result.vectorizer.fields,
+                    ("query", "body"),
+                )
+
+                self.assertEqual(result.metrics["total"], 6)
+
+                self.assertEqual(
+                    result.matrix_cost["evaluation"]["zero_rows"],
+                    6,
+                )
+
+    def test_empty_content_training(self):
+        with self.assertRaisesRegex(
+            ValueError, "Empty training representation"
+        ):
+            self.run_config(
+                DevelopmentConfig(
+                    "R0-C3", "original", 0
+                )
+            )

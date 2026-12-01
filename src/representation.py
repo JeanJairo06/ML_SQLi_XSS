@@ -13,6 +13,7 @@ from .contracts import HttpRequest
 
 
 TEXT_FIELDS = ("path", "query", "body")
+CONTENT_TEXT_FIELDS = ("query", "body")
 FULL_TEXT_FIELDS = ("method", *TEXT_FIELDS)
 MAX_TEXT_LENGTH = 8192
 
@@ -71,20 +72,31 @@ class TextVectorizer:
     def __init__(
         self,
         *,
-        include_method: bool = False,
-        ngram_range: tuple[int, int] = (3, 3),
+        include_method=False,
+        ngram_range=(3, 3),
+        content_only=False,
     ):
         if ngram_range not in ((3, 3), (3, 5)):
             raise ValueError("Unsupported n-gram range")
 
-        self.fields = (
-            FULL_TEXT_FIELDS if include_method else TEXT_FIELDS
-        )
+        if include_method and content_only:
+            raise ValueError("Incompatible field selection")
+
+        if content_only:
+            self.fields = CONTENT_TEXT_FIELDS
+        else:
+            self.fields = (
+                FULL_TEXT_FIELDS
+                if include_method
+                else TEXT_FIELDS
+            )
+
         self.include_method = include_method
         self.ngram_range = ngram_range
         self.vectorizers = None
         self.layout_hash = None
         self.n_features = None
+
 
     def _create_vectorizer(self, field):
         return TfidfVectorizer(
@@ -101,9 +113,11 @@ class TextVectorizer:
 
     def _project(self, requests):
         return [
-            project_text(
-                request,
-                include_method=self.include_method,
+            tuple(
+                (getattr(request, field).raw or "")[
+                    :MAX_TEXT_LENGTH
+                ]
+                for field in self.fields
             )
             for request in requests
         ]

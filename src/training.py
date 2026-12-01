@@ -83,7 +83,6 @@ def pilot_configs() -> tuple[ExperimentConfig, ...]:
         for treatment in ("original", "balanced")
     )
 
-
 @dataclass(frozen=True, slots=True)
 class DevelopmentConfig:
     representation_id: str
@@ -92,7 +91,11 @@ class DevelopmentConfig:
 
     def __post_init__(self):
         if self.representation_id not in (
-            "R0-A", "R0-B", "R0-D"
+            "R0-A",
+            "R0-B",
+            "R0-D",
+            "R0-C3",
+            "R0-C35",
         ):
             raise ValueError("Unsupported representation")
 
@@ -108,7 +111,11 @@ class DevelopmentConfig:
 
     @property
     def include_method(self) -> bool:
-        return self.representation_id != "R0-D"
+        return self.representation_id in ("R0-A", "R0-B")
+
+    @property
+    def content_only(self) -> bool:
+        return self.representation_id in ("R0-C3", "R0-C35")
 
     @property
     def use_balanced(self) -> bool:
@@ -116,7 +123,7 @@ class DevelopmentConfig:
 
     @property
     def ngram_range(self) -> tuple[int, int]:
-        if self.representation_id == "R0-B":
+        if self.representation_id in ("R0-B", "R0-C35"):
             return (3, 5)
 
         return (3, 3)
@@ -138,6 +145,14 @@ def development_configs() -> tuple[DevelopmentConfig, ...]:
         for fold in range(5)
     )
 
+
+def content_configs() -> tuple[DevelopmentConfig, ...]:
+    return tuple(
+        DevelopmentConfig(representation, treatment, fold)
+        for representation in ("R0-C3", "R0-C35")
+        for treatment in ("original", "balanced")
+        for fold in range(5)
+    )
 
 @dataclass(frozen=True, slots=True)
 class TrainingResult:
@@ -186,6 +201,7 @@ def matrix_statistics(matrix) -> dict:
         "bytes": int(size),
         "dtype": str(matrix.dtype),
         "density": matrix.nnz / (rows * columns),
+        "zero_rows": int(np.count_nonzero(np.diff(matrix.indptr) == 0)),
     }
 
 
@@ -242,6 +258,10 @@ def run_experiment(
     vectorizer = TextVectorizer(
         include_method=config.include_method,
         ngram_range=config.ngram_range,
+        content_only=(
+            isinstance(config, DevelopmentConfig)
+            and config.content_only
+        ),
     )
 
     stage = perf_counter()
