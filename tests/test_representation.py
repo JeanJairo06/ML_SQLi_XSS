@@ -4,7 +4,10 @@ from dataclasses import replace
 
 from src.contracts import CaptureState, FieldObservation, HttpRequest
 from src.representation import project_text, MAX_TEXT_LENGTH
+import numpy as np
+from scipy.sparse import isspmatrix_csr
 
+from src.representation import TextVectorizer
 
 class TestTextRepresentation(unittest.TestCase):
 
@@ -70,3 +73,74 @@ class TestTextRepresentation(unittest.TestCase):
             project_text(self.request)[0],
             "/Products",
         )
+
+
+    def test_sparse_representation(self):
+        vectorizer = TextVectorizer()
+        matrix = vectorizer.fit_transform([self.request] * 5)
+
+        self.assertTrue(isspmatrix_csr(matrix))
+        self.assertEqual(matrix.dtype, np.float32)
+        self.assertEqual(matrix.shape[0], 5)
+        self.assertGreater(matrix.shape[1], 0)
+
+    def test_global_normalization(self):
+        vectorizer = TextVectorizer()
+        matrix = vectorizer.fit_transform([self.request] * 5)
+
+        norms = np.sqrt(
+            np.asarray(matrix.multiply(matrix).sum(axis=1))
+        )
+
+        np.testing.assert_allclose(
+            norms, 1.0, atol=1e-6
+        )
+
+    def test_transform_consistency(self):
+        vectorizer = TextVectorizer()
+        training = vectorizer.fit_transform([self.request] * 5)
+        inference = vectorizer.transform([self.request])
+
+        np.testing.assert_allclose(
+            training[0].toarray(),
+            inference.toarray(),
+        )
+
+    def test_empty_field_vocabulary(self):
+        vectorizer = TextVectorizer()
+        vectorizer.fit_transform([self.request] * 5)
+
+        self.assertIsNone(vectorizer.vectorizers["body"])
+
+    def test_separate_field_vectorizers(self):
+        vectorizer = TextVectorizer()
+        vectorizer.fit_transform([self.request] * 5)
+
+        self.assertEqual(
+            tuple(vectorizer.vectorizers),
+            ("path", "query", "body"),
+        )
+
+    def test_transform_before_fit(self):
+        vectorizer = TextVectorizer()
+
+        with self.assertRaises(ValueError):
+            vectorizer.transform([self.request])
+
+    def test_prevent_refitting(self):
+        vectorizer = TextVectorizer()
+        vectorizer.fit_transform([self.request] * 5)
+
+        with self.assertRaises(ValueError):
+            vectorizer.fit_transform([self.request] * 5)
+
+    def test_full_representation(self):
+        vectorizer = TextVectorizer(
+            include_method=True,
+            ngram_range=(3, 5),
+        )
+
+        matrix = vectorizer.fit_transform([self.request] * 5)
+
+        self.assertEqual(matrix.shape[0], 5)
+        self.assertIn("method", vectorizer.vectorizers)
