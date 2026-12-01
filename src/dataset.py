@@ -1,5 +1,4 @@
 import hashlib
-import json
 import re
 import csv
 import io
@@ -9,8 +8,7 @@ from pathlib import Path
 from collections.abc import Mapping
 
 from .contracts import AttackClass, CaptureState, FieldObservation, HttpRequest
-from .validation import HTTP_FIELDS, validate_http
-
+from .validation import HTTP_FIELDS, validate_http, decode_json
 
 def adapt_row(
     row: Mapping,
@@ -74,22 +72,6 @@ class DatasetRecord:
     target: AttackClass
 
 
-def unique_object(pairs):
-    result = {}
-
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("Duplicate JSON key")
-
-        result[key] = value
-
-    return result
-
-
-def reject_constant(value):
-    raise ValueError("Invalid JSON constant")
-
-
 def load_dataset(
     path: Path,
     *,
@@ -108,11 +90,7 @@ def load_dataset(
             digest.update(raw)
 
             try:
-                row = json.loads(
-                    raw.decode("utf-8"),
-                    object_pairs_hook=unique_object,
-                    parse_constant=reject_constant,
-                )
+                row = decode_json(raw)
 
                 request, target = adapt_row(
                     row,

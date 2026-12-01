@@ -4,7 +4,11 @@ from dataclasses import replace
 
 from src.contracts import CaptureState, FieldObservation, HttpRequest
 from src.validation import validate_http
-from src.validation import validate_http, parse_http_envelope
+from src.validation import (
+    validate_http,
+    parse_http_envelope,
+    parse_http_json,
+)
 import json
 from pathlib import Path
 
@@ -227,6 +231,65 @@ class TestHttpValidation(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.parse(payload)
 
+
+    def parse_message(self, content, limit=4096):
+        return parse_http_json(
+            content,
+            max_message_bytes=limit,
+            field_limits=self.limits,
+            max_request_bytes=400,
+        )
+
+    def test_valid_json_message(self):
+        content = json.dumps(self.envelope()).encode("utf-8")
+
+        self.assertEqual(
+            self.parse_message(content),
+            self.request,
+        )
+
+    def test_invalid_json_message(self):
+        cases = (
+            b'{"predictors":',
+            b"\xff",
+            b'{"value": NaN}',
+            b'{"value": 1, "value": 2}',
+        )
+
+        for content in cases:
+            with self.subTest(content=content):
+                with self.assertRaises(ValueError):
+                    self.parse_message(content)
+
+    def test_json_message_limit(self):
+        content = json.dumps(self.envelope()).encode("utf-8")
+
+        with self.assertRaises(ValueError):
+            self.parse_message(content, limit=10)
+
+    def test_invalid_message_limit(self):
+        content = json.dumps(self.envelope()).encode("utf-8")
+
+        for limit in (0, -1, True, None):
+            with self.subTest(limit=limit):
+                with self.assertRaises(ValueError):
+                    self.parse_message(content, limit=limit)
+
+    def test_json_message_semantics(self):
+        payload = self.envelope()
+        payload["predictors"]["body"]["state"] = "present"
+
+        content = json.dumps(payload).encode("utf-8")
+
+        with self.assertRaises(ValueError):
+            self.parse_message(content)
+
+    def test_json_message_field_limit(self):
+        content = json.dumps(self.envelope()).encode("utf-8")
+        self.limits["path"] = 2
+
+        with self.assertRaises(ValueError):
+            self.parse_message(content)
 
 
 if __name__ == "__main__":

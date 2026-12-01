@@ -1,6 +1,6 @@
 
 from collections.abc import Mapping
-
+import json
 from .contracts import (
     CaptureState,
     FieldObservation,
@@ -10,6 +10,20 @@ from .contracts import (
 
 HTTP_FIELDS = ("method", "path", "query", "body")
 
+def unique_object(pairs):
+    result = {}
+
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key")
+
+        result[key] = value
+
+    return result
+
+
+def reject_constant(value):
+    raise ValueError("Invalid JSON constant")
 
 def validate_field(field: FieldObservation, name: str) -> int:
     if not isinstance(field, FieldObservation):
@@ -124,6 +138,45 @@ def parse_http_envelope(
     # Reutilizamos las mismas reglas de validación del entrenamiento.
     return validate_http(
         HttpRequest(**observations),
+        field_limits=field_limits,
+        max_request_bytes=max_request_bytes,
+    )
+
+
+def decode_json(content: bytes):
+    if not isinstance(content, bytes):
+        raise ValueError("Expected JSON bytes")
+
+    try:
+        return json.loads(
+            content.decode("utf-8", errors="strict"),
+            object_pairs_hook=unique_object,
+            parse_constant=reject_constant,
+        )
+    except (ValueError, RecursionError):
+        raise ValueError("Invalid JSON message") from None
+
+
+def parse_http_json(
+    content: bytes,
+    *,
+    max_message_bytes: int,
+    field_limits: Mapping[str, int],
+    max_request_bytes: int,
+) -> HttpRequest:
+
+    if type(max_message_bytes) is not int or max_message_bytes <= 0:
+        raise ValueError("Invalid message limit")
+
+    if not isinstance(content, bytes):
+        raise ValueError("Expected JSON bytes")
+
+    if len(content) > max_message_bytes:
+        raise ValueError("JSON message exceeds byte limit")
+
+    # Validamos el mensaje antes de construir la solicitud.
+    return parse_http_envelope(
+        decode_json(content),
         field_limits=field_limits,
         max_request_bytes=max_request_bytes,
     )
