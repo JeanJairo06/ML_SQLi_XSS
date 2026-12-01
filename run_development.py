@@ -9,7 +9,7 @@ from statistics import mean, stdev
 import numpy as np
 import argparse
 
-from src.training import content_configs
+from src.training import content_configs, manual_configs
 
 from run_pilot import (
     ROOT,
@@ -45,21 +45,18 @@ def require(condition, message):
 def main():
 
     parser = argparse.ArgumentParser()
-
     parser.add_argument(
         "--scope",
-        choices=("text", "content"),
+        choices=("text", "content", "manual"),
         default="text",
     )
-
     args = parser.parse_args()
-
-    configs = (
-        content_configs()
-        if args.scope == "content"
-        else development_configs()
-    )
-
+    factories = {
+        "text": development_configs,
+        "content": content_configs,
+        "manual": manual_configs,
+    }
+    configs = factories[args.scope]()
     representations = tuple(dict.fromkeys(
         config.representation_id for config in configs
     ))
@@ -127,11 +124,11 @@ def main():
         "Incomplete evaluation coverage",
     )
 
-    prefix = (
-        "FI04_R0C"
-        if args.scope == "content"
-        else "FI04_R0"
-    )
+    prefix = {
+        "text": "FI04_R0",
+        "content": "FI04_R0C",
+        "manual": "FI04_R1",
+    }[args.scope]
 
     run_id = datetime.now(timezone.utc).strftime(
         f"{prefix}_%Y%m%dT%H%M%S_%fZ"
