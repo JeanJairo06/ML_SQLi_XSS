@@ -641,3 +641,199 @@ def save_report(result: TrainingResult, path: Path) -> None:
     # Evitamos sobrescribir evidencias experimentales.
     with path.open("x", encoding="utf-8") as file:
         file.write(content + "\n")
+
+
+def run_tuning_group(
+    original,
+    balanced,
+    groups,
+    *,
+    representation_id: str,
+    holdout: int,
+) -> tuple[TrainingResult, ...]:
+
+    configs = tuple(
+        TuningConfig(
+            representation_id=representation_id,
+            model_id=model,
+            regularization_c=value,
+            holdout=holdout,
+        )
+        for model in TUNING_MODELS
+        for value in TUNING_REGULARIZATION
+    )
+
+    reference = configs[0]
+
+    # Preparacion compartida del fold.
+    start = perf_counter()
+
+    fit_records, evaluation_records = split_development(
+        original,
+        balanced,
+        groups,
+        use_balanced=True,
+        holdout=holdout,
+    )
+
+    fit_support = class_support(
+        fit_records,
+        groups,
+        require_all_classes=True,
+    )
+
+    evaluation_support = class_support(
+        evaluation_records,
+        groups,
+        require_all_classes=True,
+    )
+
+    fit_groups = {
+        groups[r.sample_id]
+        for r in fit_records
+    }
+
+    evaluation_groups = {
+        groups[r.sample_id]
+        for r in evaluation_records
+    }
+
+    if fit_groups & evaluation_groups:
+        raise ValueError("Group overlap detected")
+
+    fit_hash = fingerprint_records(fit_records)
+
+    evaluation_hash = fingerprint_records(
+        evaluation_records
+    )
+
+    fit_requests = [
+        r.request for r in fit_records
+    ]
+
+    evaluation_requests = [
+        r.request for r in evaluation_records
+    ]
+
+    fit_targets = [
+        r.target for r in fit_records
+    ]
+
+    evaluation_targets = [
+        r.target for r in evaluation_records
+    ]
+
+    preparation_seconds = perf_counter() - start
+
+    # Un unico ajuste TF-IDF por representacion y fold.
+    vectorizer = TextVectorizer(
+        include_method=reference.include_method,
+        ngram_range=reference.ngram_range,
+    )
+
+    start = perf_counter()
+
+    fit_batch = vectorizer.fit_transform(
+        fit_requests
+    )
+
+    vectorizer_fit_seconds = perf_counter() - start
+
+    start = perf_counter()
+
+    evaluation_batch = vectorizer.transform(
+        evaluation_requests
+    )
+
+    transform_seconds = perf_counter() - start
+
+    matrix_cost = {
+        "fit": matrix_statistics(fit_batch.matrix),
+        "evaluation": matrix_statistics(
+            evaluation_batch.matrix
+        ),
+    }
+
+    shared_seconds = (
+        preparation_seconds
+        + vectorizer_fit_seconds
+        + transform_seconds
+    )
+
+    results = []
+
+    for config in configs:
+        estimator = ESTIMATORS[config.model_id](
+            regularization_c=config.regularization_c
+        )
+
+        start = perf_counter()
+
+        estimator.fit(
+            fit_batch,
+            fit_targets,
+        )
+
+        estimator_fit_seconds = perf_counter() - start
+
+        start = perf_counter()
+
+        predictions = estimator.predict(
+            evaluation_batch
+        )
+
+        prediction_seconds = perf_counter() - start
+
+        start = perf_counter()
+
+        matrix = build_confusion_matrix(
+            evaluation_targets,
+            predictions,
+        )
+
+        metrics = calculate_metrics(matrix)
+
+        evaluation_seconds = perf_counter() - start
+
+        exclusive_seconds = (
+            estimator_fit_seconds
+            + prediction_seconds
+            + evaluation_seconds
+        )
+
+        timings = {
+            "preparation_seconds": preparation_seconds,
+            "vectorizer_fit_seconds": vectorizer_fit_seconds,
+            "transform_seconds": transform_seconds,
+            "estimator_fit_seconds": estimator_fit_seconds,
+            "prediction_seconds": prediction_seconds,
+            "evaluation_seconds": evaluation_seconds,
+            "shared_seconds": shared_seconds,
+            "exclusive_seconds": exclusive_seconds,
+            "shared_configurations": len(configs),
+            "amortized_seconds": (
+                shared_seconds / len(configs)
+                + exclusive_seconds
+            ),
+            "total_seconds": (
+                shared_seconds + exclusive_seconds
+            ),
+        }
+
+        results.append(
+            TrainingResult(
+                config=config,
+                vectorizer=vectorizer,
+                estimator=estimator,
+                fit_support=fit_support,
+                evaluation_support=evaluation_support,
+                confusion_matrix=matrix,
+                metrics=metrics,
+                timings=timings,
+                matrix_cost=matrix_cost,
+                fit_ids_sha256=fit_hash,
+                evaluation_ids_sha256=evaluation_hash,
+            )
+        )
+
+    return tuple(results)
