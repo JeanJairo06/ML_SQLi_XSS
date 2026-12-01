@@ -13,6 +13,7 @@ import hashlib
 import json
 import platform
 import re
+from .validation import decode_json
 
 from dataclasses import asdict
 from importlib.metadata import version
@@ -239,3 +240,130 @@ def verify_bundle_bytes(
 
     if actual_hash != expected_hash:
         raise ValueError("Artifact integrity mismatch")
+
+
+
+def validate_manifest(manifest: dict) -> None:
+    if not isinstance(manifest, dict):
+        raise ValueError("Invalid manifest")
+
+    if manifest.get("manifest_version") != MANIFEST_VERSION:
+        raise ValueError("Unsupported manifest version")
+
+    if manifest.get("bundle_version") != BUNDLE_VERSION:
+        raise ValueError("Unsupported bundle version")
+
+    if manifest.get("contract_version") != HTTP_CONTRACT_VERSION:
+        raise ValueError("Unsupported HTTP contract")
+
+    configuration = manifest.get("configuration")
+
+    if not isinstance(configuration, dict):
+        raise ValueError("Invalid experiment configuration")
+
+    if set(configuration) != {
+        "model_id",
+        "representation_id",
+        "treatment",
+        "holdout",
+    }:
+        raise ValueError("Invalid configuration fields")
+
+    for field in ("model_id", "representation_id", "treatment"):
+        if not isinstance(configuration[field], str):
+            raise ValueError("Invalid configuration value")
+
+    config = ExperimentConfig(**configuration)
+
+    if manifest.get("experiment_id") != config.experiment_id:
+        raise ValueError("Experiment ID mismatch")
+
+    representation = manifest.get("representation")
+
+    if not isinstance(representation, dict):
+        raise ValueError("Invalid representation metadata")
+
+    if representation.get("id") != "TXT-v1":
+        raise ValueError("Unsupported representation")
+
+    layout_hash = representation.get("layout_hash")
+
+    if not isinstance(layout_hash, str):
+        raise ValueError("Invalid layout hash")
+
+    if not re.fullmatch(r"[0-9a-f]{64}", layout_hash):
+        raise ValueError("Invalid layout hash")
+
+    features = representation.get("n_features")
+
+    if type(features) is not int or features <= 0:
+        raise ValueError("Invalid representation dimensions")
+
+    if manifest.get("classes") != [
+        label.value for label in CLASS_ORDER
+    ]:
+        raise ValueError("Class order mismatch")
+
+    expected_environment = {
+        "python": platform.python_version(),
+        "numpy": version("numpy"),
+        "scipy": version("scipy"),
+        "scikit_learn": version("scikit-learn"),
+        "joblib": version("joblib"),
+    }
+
+    if manifest.get("environment") != expected_environment:
+        raise ValueError("Environment version mismatch")
+
+
+def load_bundle(
+    directory: Path,
+    *,
+    expected_manifest_sha256: str,
+) -> ModelBundle:
+
+    # La huella debe proceder de una fuente confiable.
+    if not isinstance(expected_manifest_sha256, str):
+        raise ValueError("Invalid trusted manifest hash")
+
+    if not re.fullmatch(
+        r"[0-9a-f]{64}", expected_manifest_sha256
+    ):
+        raise ValueError("Invalid trusted manifest hash")
+
+    manifest_content = (
+        directory / "manifest.json"
+    ).read_bytes()
+
+    actual_manifest_hash = hashlib.sha256(
+        manifest_content
+    ).hexdigest()
+
+    if actual_manifest_hash != expected_manifest_sha256:
+        raise ValueError("Manifest integrity mismatch")
+
+    manifest = decode_json(manifest_content)
+
+    validate_manifest(manifest)
+
+    content = (
+        directory / "model.joblib"
+    ).read_bytes()
+
+    verify_bundle_bytes(content, manifest)
+
+    # Deserializamos exactamente los bytes verificados.
+    with BytesIO(content) as buffer:
+        bundle = joblib.load(buffer)
+
+    if not isinstance(bundle, ModelBundle):
+        raise ValueError("Invalid loaded bundle")
+
+    bundle.validate()
+
+    expected_manifest = _build_manifest(bundle, content)
+
+    if expected_manifest != manifest:
+        raise ValueError("Bundle metadata mismatch")
+
+    return bundle

@@ -29,6 +29,7 @@ from src.artifacts import (
     verify_bundle_bytes,
 )
 
+from src.artifacts import load_bundle
 
 class TestModelBundle(unittest.TestCase):
 
@@ -405,3 +406,177 @@ class TestModelBundle(unittest.TestCase):
                 manifest_path.read_bytes(),
                 b"existing",
             )
+
+
+    def save_test_bundle(self, directory):
+        save_bundle_with_manifest(
+            self.bundle, directory
+        )
+
+        return hashlib.sha256(
+            (directory / "manifest.json").read_bytes()
+        ).hexdigest()
+
+    def test_load_trusted_bundle(self):
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+
+            digest = self.save_test_bundle(directory)
+
+            bundle = load_bundle(
+                directory,
+                expected_manifest_sha256=digest,
+            )
+
+            self.assertIsInstance(bundle, ModelBundle)
+            self.assertEqual(bundle.config, self.bundle.config)
+            self.assertEqual(bundle.model_id, "M02")
+
+            self.assertEqual(
+                bundle.vectorizer.layout_hash,
+                self.vectorizer.layout_hash,
+            )
+
+            bundle.validate()
+
+    def test_invalid_manifest_digest(self):
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+
+            self.save_test_bundle(directory)
+
+            for digest in ("invalid", "0" * 64):
+                with self.subTest(digest=digest):
+                    with patch(
+                        "src.artifacts.joblib.load"
+                    ) as loader:
+
+                        with self.assertRaises(ValueError):
+                            load_bundle(
+                                directory,
+                                expected_manifest_sha256=digest,
+                            )
+
+                        loader.assert_not_called()
+
+    def test_modified_manifest_rejected(self):
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+
+            digest = self.save_test_bundle(directory)
+
+            path = directory / "manifest.json"
+            path.write_bytes(path.read_bytes() + b" ")
+
+            with patch(
+                "src.artifacts.joblib.load"
+            ) as loader:
+
+                with self.assertRaisesRegex(
+                    ValueError, "Manifest integrity mismatch"
+                ):
+                    load_bundle(
+                        directory,
+                        expected_manifest_sha256=digest,
+                    )
+
+                loader.assert_not_called()
+
+    def test_incompatible_manifest_rejected(self):
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+
+            manifest = save_bundle_with_manifest(
+                self.bundle, directory
+            )
+
+            manifest["environment"]["python"] = "0.0.0"
+
+            content = json.dumps(manifest).encode("utf-8")
+
+            (directory / "manifest.json").write_bytes(content)
+
+            digest = hashlib.sha256(content).hexdigest()
+
+            with patch(
+                "src.artifacts.joblib.load"
+            ) as loader:
+
+                with self.assertRaisesRegex(
+                    ValueError, "Environment version mismatch"
+                ):
+                    load_bundle(
+                        directory,
+                        expected_manifest_sha256=digest,
+                    )
+
+                loader.assert_not_called()
+
+    def test_modified_model_before_load(self):
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+
+            digest = self.save_test_bundle(directory)
+
+            path = directory / "model.joblib"
+            content = path.read_bytes()
+
+            path.write_bytes(
+                bytes([content[0] ^ 1]) + content[1:]
+            )
+
+            with patch(
+                "src.artifacts.joblib.load"
+            ) as loader:
+
+                with self.assertRaisesRegex(
+                    ValueError, "Artifact integrity mismatch"
+                ):
+                    load_bundle(
+                        directory,
+                        expected_manifest_sha256=digest,
+                    )
+
+                loader.assert_not_called()
+
+    def test_invalid_loaded_type(self):
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+
+            digest = self.save_test_bundle(directory)
+
+            with patch(
+                "src.artifacts.joblib.load",
+                return_value=object(),
+            ):
+                with self.assertRaisesRegex(
+                    ValueError, "Invalid loaded bundle"
+                ):
+                    load_bundle(
+                        directory,
+                        expected_manifest_sha256=digest,
+                    )
+
+    def test_loaded_bundle_metadata_mismatch(self):
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+
+            manifest = save_bundle_with_manifest(
+                self.bundle, directory
+            )
+
+            manifest["representation"]["n_features"] += 1
+
+            content = json.dumps(manifest).encode("utf-8")
+
+            (directory / "manifest.json").write_bytes(content)
+
+            digest = hashlib.sha256(content).hexdigest()
+
+            with self.assertRaisesRegex(
+                ValueError, "Bundle metadata mismatch"
+            ):
+                load_bundle(
+                    directory,
+                    expected_manifest_sha256=digest,
+                )
